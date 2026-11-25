@@ -2,6 +2,10 @@
 
 **C++ Awesome Packager** is a native C/C++ package manager and build engine in development. The M1 preview builds single binaries, multi-binary packages, static libraries, and local multi-project workspaces. It does not yet fetch packages from a registry or implement `cap install`.
 
+The [platform plan](docs/ADR/0025-native-platform-support.md) requires Linux
+and FreeBSD on amd64 and arm64 for tier-one delivery. macOS arm64 and Windows
+amd64/arm64 are design targets, not supported preview platforms.
+
 ## Build from source
 
 The verified preview configuration is Linux x86‑64 with GCC 16.2.0, GNU binutils, Git, GNU Make, and standard POSIX utilities. CAP uses C++20 named modules compiled in C++26 mode. The initial build downloads and builds the pinned Boost release from source.

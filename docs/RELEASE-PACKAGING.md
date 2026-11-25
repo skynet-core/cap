@@ -1,5 +1,9 @@
 # Linux release packaging
 
+This page describes the current Linux workflow. The [tier-one delivery plan](ADR/0025-native-platform-support.md#tier-one-qualification-and-delivery)
+adds Linux AArch64 and native FreeBSD `.pkg` and tarball release checks on
+both FreeBSD architectures; those jobs and assets are not yet qualified.
+
 The [packaging workflow](../.github/workflows/release.yml) runs on relevant
 topic pushes, `vX.Y.Z` tag pushes, and manual runs with an `X.Y.Z` version.
 Topic pushes use `0.0.0` for test packages. The job uploads artifacts only

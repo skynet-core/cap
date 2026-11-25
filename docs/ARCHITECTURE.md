@@ -10,6 +10,14 @@ Parse TOML -> validate workspace and target ownership -> resolve features/depend
 
 CAP's native C++ implementation uses C++20 named modules in C++26 mode. See [ADR-0007](ADR/0007-native-cxx-modules.md) for source boundaries, migration and verification.
 
+## Native platform boundaries
+
+See [ADR-0025](ADR/0025-native-platform-support.md) for the platform matrix
+and qualification plan. In the target architecture, the CLI composes host
+adapters and a verified toolchain; source selection uses the verified target,
+not the host's ambient OS. The build DAG and compdb share the same action
+data without knowing how a platform launches a process or packages a binary.
+
 ## Core invariants
 
 - Build plan immutable once execution begins; all action inputs/outputs declared.

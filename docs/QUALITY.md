@@ -43,7 +43,9 @@ Pass means no formatting differences, warnings or lint/type errors in the checke
 - Coverage does not replace property-based, fuzz, fault-injection or integration tests.
 
 ## Testing matrix
-Unit tests `*_test.cpp`; contract tests for each backend; end-to-end fixture with workspace library + two bins + platform files + test files; deterministic golden TOML; fuzz TOML parser and archive extraction; fault injection for network, disk and process failures; local cross-platform checks on Linux/macOS/Windows and FreeBSD where feasible; cross-target WASI smoke; registry/private Git auth fixtures without real secrets.
+Unit tests `*_test.cpp`; contract tests for each backend; end-to-end fixture with workspace library + two bins + platform files + test files; deterministic golden TOML; fuzz TOML parser and archive extraction; fault injection for network, disk and process failures; cross-target WASI smoke; registry/private Git auth fixtures without real secrets.
+
+For platform delivery, follow the [native qualification matrix](ADR/0025-native-platform-support.md#tier-one-qualification-and-delivery): Linux and FreeBSD on amd64 and arm64 are required. The planned macOS arm64 and Windows amd64/arm64 configurations do not block current delivery. A missing runner or toolchain is an unverified row, not a pass.
 
 ## Sanitizers
 ASan+UBSan on supported Clang configurations; TSan in separate jobs for concurrency; MSan only with fully instrumented compatible runtime/dependencies; leak checks where available. Reject unsupported sanitizer combinations; never claim universal support.
