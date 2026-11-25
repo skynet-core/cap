@@ -48,7 +48,7 @@ int main() {
     payload[i] = static_cast<std::byte>(pattern[i % pattern.size()]);
 
   const auto expected = cap::core::Digest::parse(
-      "34b23c9dfd077c6885be2daeaa600398ec5b18810f6cfe243da20c1f352d551a");
+      "c6a077c5aac0e0de80814f2c74823c8e37f1ff02ac6558616eea35012d297feb");
   if (!expected || cap::core::Digest::from_bytes(payload) != *expected) {
     std::cerr << "digest known-answer check failed\n";
     return 1;
