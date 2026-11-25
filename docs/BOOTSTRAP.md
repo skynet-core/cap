@@ -66,6 +66,14 @@ dependencies. The build uses target-private module files and exports the
 actual compiler commands, including module mapper options, in the invocation's
 compilation database. Cross-toolchain reuse and header units are unsupported.
 
+`bootstrap-dev` allows spaces in the local build root and Boost prefix.
+Resolve the verified prefix once, before changing to the build directory,
+and pass its include directory and archive as single compiler arguments.
+To smoke-test this behavior from the repository root, run
+`sh projects/cap-bootstrap/tests/bootstrap_dev_test.sh SDK_ROOT VERSION COMMIT`
+with a verified local install and its inventory. The test builds against a
+scratch copy without downloading or rebuilding Boost.
+
 ## GitHub Actions Boost cache
 
 Build and package CI share an exact-key cache for the pinned Boost install,
