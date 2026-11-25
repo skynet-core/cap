@@ -129,6 +129,7 @@ bootstrap-dev:
 	  test -n '$(BOOST_VERSION)' && test '$(BOOST_VERSION)' != latest || { echo 'ERROR: set BOOST_VERSION to a verified exact Boost release' >&2; exit 1; }; \
 	  printf '%s' '$(BOOST_COMMIT)' | grep -Eq '^[[:xdigit:]]{40}$$' || { echo 'ERROR: set BOOST_COMMIT to the verified full 40-hex commit' >&2; exit 1; }; \
 	  sh bootstrap/boost-install.sh verify '$(BOOTSTRAP_ROOT)' '$(BOOST_PREFIX)' '$(BOOST_VERSION)' '$(BOOST_COMMIT)'; \
+	  boost_prefix=$$(CDPATH= cd '$(BOOST_PREFIX)' && pwd -P); \
 	  mkdir -p '$(BOOTSTRAP_ROOT)/dev'; \
 	  dir=$$(mktemp -d '$(BOOTSTRAP_ROOT)/dev/run.XXXXXXXX'); \
 	  dir=$$(cd "$$dir" && pwd -P); \
@@ -142,11 +143,11 @@ bootstrap-dev:
 	    projects/cap-compdb/src/compdb.cppm projects/cap-toolchain/host.cppm \
 	    projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/standalone.cppm; do \
 	    obj=$${src##*/}; obj=$${obj%.cppm}.o; \
-	    $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(abspath $(BOOST_PREFIX))/include' -x c++ -c '$(CURDIR)/'$$src -o "$$obj"; \
+	    $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem "$$boost_prefix/include" -x c++ -c '$(CURDIR)/'$$src -o "$$obj"; \
 	    set -- "$$@" "$$obj"; \
 	  done; \
 	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -c '$(CURDIR)/projects/cap-cli/main.cpp' -o main.o; \
-	  $(CXX) -fmodules main.o "$$@" '$(abspath $(BOOST_PREFIX))/lib/libboost_json.a' -o cap; \
+	  $(CXX) -fmodules main.o "$$@" "$$boost_prefix/lib/libboost_json.a" -o cap; \
 	  ./cap build --help >/dev/null; \
 	  printf 'development cap: %s/cap\n' "$$dir"
 
