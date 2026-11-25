@@ -14,6 +14,24 @@ preserved. Output is standard JSON with exactly
 `directory`, `file`, `arguments`, and `output`. This slice performs no file IO,
 activation, plan selection, or argument regeneration.
 
+## Local publication
+
+`cap::compdb::publish_json` publishes `to_json`'s exact bytes at one
+explicit caller-selected path. The POSIX path must be absolute, NUL-free and
+valid UTF-8, with an existing parent for writes. Validate the path and
+serialize before any filesystem call. Read the destination through the
+injected `IFileSystem`; if the bytes match, return success without writing.
+On different bytes or `missing_resource`, call `write_atomic` exactly once
+with the serialized bytes. Any other read failure or write failure returns
+the adapter's diagnostic unchanged.
+
+The caller owns path selection, ensures stable paths and serializes writers
+to that destination. No directory creation, activation, cache lookup or JSON
+reformatting. An equal file is not replaced or retimestamped by this API
+(the filesystem may update access time when reading). Atomic replacement and
+its durability limits are those of the adapter. This slice does not change
+the CLI's existing fresh, per-invocation database.
+
 ## Conceptual C++26 interfaces
 ```cpp
 namespace cap::compdb {

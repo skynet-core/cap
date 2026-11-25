@@ -2,7 +2,7 @@
 
 **Purpose:** Clang-compatible JSON compilation databases.
 
-**Status:** M1 deterministic JSON projection implemented by `cap.compdb`.
+**Status:** M1 deterministic JSON projection; local publication specified below.
 
 ## Component and class inventory
 
@@ -26,7 +26,19 @@ action projection (`directory`, `inputs.front()`, `arguments`, `outputs.front()`
 The result is a JSON array with exactly `directory`, `file`, `arguments`, and
 `output`; errors use `invalid_input`. The function is pure and thread-safe.
 Tests cover planner-produced actions, filtering, order, escaping and malformed
-projections. No writer, activation, sorting, or flag planning is provided.
+projections. Projection does not perform I/O, activation, sorting or flag
+planning.
+
+## Local publication
+
+`cap::compdb::publish_json(const std::string& path, const std::vector<cap::build::Action>& actions, const cap::core::IFileSystem& filesystem) -> cap::core::Status`
+borrows an explicit destination, the actions and an I/O adapter for the
+duration of the call. It returns success after an atomic write or a byte-exact
+match, `invalid_input` for an invalid destination or projection, or the
+unmodified filesystem diagnostic. Allocation/length errors and exceptions
+from the adapter can escape. Work is linear in the serialized bytes and
+existing file bytes. See [the path, ownership and atomicity
+contract](CONTRACTS.md#local-publication). Tests: `tests/publication_test.cpp`.
 
 ## Interface and lifecycle contract
 
