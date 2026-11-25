@@ -208,6 +208,11 @@ int main(int argc, char **argv) {
   assert(built && built->help.empty() && built->artifacts.size() == 1 &&
          fs::is_regular_file(built->artifacts[0]));
   assert(fs::is_regular_file(built->compdb));
+  assert(fs::path(built->compdb).filename() == "compile_commands.json");
+  assert(fs::path(built->compdb).parent_path() ==
+         fs::path(built->artifacts[0]).parent_path());
+  assert(fs::path(built->compdb).parent_path().parent_path() ==
+         fs::canonical(build));
   auto db = read(built->compdb);
   assert(db.find("-std=c++26") != std::string::npos);
   assert(db.find((pkg / "main.cpp").string()) != std::string::npos);

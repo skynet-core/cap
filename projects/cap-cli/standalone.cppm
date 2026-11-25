@@ -401,7 +401,7 @@ execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
 /// Publish the exact executed compile actions after all targets succeed.
 /// @param[in] actions const std::vector<build::Action>& — Executed actions.
 /// @param[in] invocation const fs::path& — Private invocation directory.
-/// @param[in] filesystem const core::IFileSystem& — Atomic output adapter.
+/// @param[in] filesystem const core::IFileSystem& — Publication adapter.
 /// @return core::Result<std::string> — Database path or serialization/IO
 /// diagnostic.
 /// @throws std::bad_alloc If allocation fails.
@@ -412,12 +412,8 @@ core::Result<std::string>
 publish_database(const std::vector<build::Action> &actions,
                  const fs::path &invocation,
                  const core::IFileSystem &filesystem) {
-  auto json = compdb::to_json(actions);
-  if (!json)
-    return std::unexpected(json.error());
   auto db = (invocation / "compile_commands.json").string();
-  auto status = filesystem.write_atomic(
-      db, std::as_bytes(std::span(json->data(), json->size())));
+  auto status = compdb::publish_json(db, actions, filesystem);
   if (!status)
     return std::unexpected(status.error());
   return db;
