@@ -1,13 +1,17 @@
 module;
 
+#include <algorithm>
 #include <expected>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 export module cap.compdb;
 
 import cap.build.actions;
 import cap.core.diagnostic;
+import cap.core.filesystem;
 
 export namespace cap::compdb {
 /// Serializes the compile-action projection as a deterministic JSON array.
@@ -29,6 +33,24 @@ export namespace cap::compdb {
 /// argv[0]. Performs no file I/O and does not regenerate compiler arguments.
 auto to_json(const std::vector<cap::build::Action> &actions)
     -> cap::core::Result<std::string>;
+
+/// Publishes a compile-action projection at an absolute destination path.
+/// @param[in] path const std::string& — Borrowed absolute, NUL-free UTF-8 path.
+/// @param[in] actions const std::vector<cap::build::Action>& — Borrowed
+/// actions.
+/// @param[in] filesystem const cap::core::IFileSystem& — Borrowed I/O adapter.
+/// @return cap::core::Status — Success without a write when existing bytes
+/// exactly match; otherwise success or the validation or adapter diagnostic.
+/// Nonmissing read errors propagate without a write.
+/// @throws std::bad_alloc — If allocation for serialization or diagnostics
+/// fails.
+/// @throws std::length_error — If a string or vector exceeds its maximum size.
+/// @throws Other exceptions — Exceptions raised by the adapter propagate.
+/// @note The caller serializes writers and supplies a stable path.
+auto publish_json(const std::string &path,
+                  const std::vector<cap::build::Action> &actions,
+                  const cap::core::IFileSystem &filesystem)
+    -> cap::core::Status;
 } // namespace cap::compdb
 
 namespace cap::compdb {
@@ -195,5 +217,29 @@ auto to_json(const std::vector<cap::build::Action> &actions)
   }
   out += ']';
   return out;
+}
+
+auto publish_json(const std::string &path,
+                  const std::vector<cap::build::Action> &actions,
+                  const cap::core::IFileSystem &filesystem)
+    -> cap::core::Status {
+  if (!valid_path(path)) {
+    cap::core::Diagnostic error;
+    error.code = cap::core::ErrorCode::invalid_input;
+    error.message = "invalid publication destination";
+    return std::unexpected(std::move(error));
+  }
+  auto json = to_json(actions);
+  if (!json)
+    return std::unexpected(json.error());
+  const auto bytes = std::as_bytes(std::span{json->data(), json->size()});
+  auto existing = filesystem.read(path);
+  if (existing) {
+    if (std::ranges::equal(*existing, bytes))
+      return {};
+  } else if (existing.error().code != cap::core::ErrorCode::missing_resource) {
+    return std::unexpected(existing.error());
+  }
+  return filesystem.write_atomic(path, bytes);
 }
 } // namespace cap::compdb
