@@ -4,7 +4,6 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <string>
 
 #include <csignal>
@@ -17,62 +16,6 @@
 import cap.core.diagnostic;
 import cap.core.process;
 
-namespace {
-
-// Each task of the current uid (process and thread alike) appears as a
-// numeric /proc entry; count them via the Uid line of /proc/<pid>/status.
-std::size_t count_uid_tasks() {
-  const std::string uid = std::to_string(::getuid());
-  std::size_t count = 0;
-  std::error_code ec;
-  for (const auto &entry : std::filesystem::directory_iterator("/proc", ec)) {
-    const std::string name = entry.path().filename().string();
-    if (name.empty() ||
-        name.find_first_not_of("0123456789") != std::string::npos) {
-      continue;
-    }
-    std::ifstream status(entry.path().string() + "/status");
-    std::string line;
-    while (std::getline(status, line)) {
-      if (line.rfind("Uid:", 0) != 0)
-        continue;
-      std::istringstream fields(line.substr(4));
-      std::string real_uid;
-      fields >> real_uid;
-      if (real_uid == uid)
-        ++count;
-      break;
-    }
-  }
-  return count;
-}
-
-struct rlimit g_saved_limit{0, 0};
-bool g_limit_engaged = false;
-
-// Lower RLIMIT_NPROC to the current task count so the next fork fails with
-// EAGAIN. Restored by restore_forks(); the limit dies with the process.
-bool exhaust_forks() {
-  if (::getrlimit(RLIMIT_NPROC, &g_saved_limit) != 0)
-    return false;
-  const std::size_t tasks = count_uid_tasks();
-  if (tasks == 0 || tasks > g_saved_limit.rlim_max)
-    return false;
-  // Lower on a copy; g_saved_limit must keep the original cur for restore.
-  struct rlimit low = g_saved_limit;
-  low.rlim_cur = tasks;
-  if (::setrlimit(RLIMIT_NPROC, &low) != 0)
-    return false;
-  g_limit_engaged = true;
-  return true;
-}
-
-void restore_forks() {
-  if (g_limit_engaged)
-    ::setrlimit(RLIMIT_NPROC, &g_saved_limit);
-}
-} // namespace
-
 using cap::core::LocalProcessRunner;
 using cap::core::ProcessResult;
 using cap::core::ProcessSpec;
@@ -84,7 +27,22 @@ Result<ProcessResult> run(LocalProcessRunner &runner, ProcessSpec spec) {
 }
 } // namespace
 
+/// Runs the process tests or a selected child fixture. The launcher must supply
+/// argv[0] as an absolute or cwd-relative path; argc and argv carry the usual
+/// program arguments, including any fixture selector and its operand.
+/// Returns zero on success and nonzero on failure; the signal fixture raises
+/// SIGTERM instead. Allocation, length, and other uncaught exceptions may
+/// escape.
 int main(int argc, char **argv) {
+  // The launcher supplies a path, not a name requiring PATH lookup.
+  std::error_code executable_error;
+  const auto executable = std::filesystem::canonical(argv[0], executable_error);
+  if (executable_error) {
+    std::cerr << "Cannot resolve test executable: "
+              << executable_error.message() << '\n';
+    return 1;
+  }
+  const std::string self = executable.string();
   if (argc == 3 && std::string(argv[1]) == "--cap-test-closed-stdio") {
     const int fd = argv[2][0] - '0';
     if (fd < 0 || fd > 2 || ::close(fd) != 0)
@@ -112,7 +70,7 @@ int main(int argc, char **argv) {
     if (::pipe(extra) != 0)
       return 1;
     ProcessSpec spec;
-    spec.argv = {"/proc/self/exe", "--cap-test-check-fds"};
+    spec.argv = {self, "--cap-test-check-fds"};
     auto result = LocalProcessRunner().run(spec);
     ::close(extra[0]);
     ::close(extra[1]);
@@ -169,7 +127,7 @@ int main(int argc, char **argv) {
 
   for (const char *fd : {"0", "1", "2"}) {
     ProcessSpec closed_stdio;
-    closed_stdio.argv = {"/proc/self/exe", "--cap-test-closed-stdio", fd};
+    closed_stdio.argv = {self, "--cap-test-closed-stdio", fd};
     auto result = run(runner, closed_stdio);
     EXPECT_TRUE(static_cast<bool>(result));
     if (result)
@@ -178,14 +136,14 @@ int main(int argc, char **argv) {
 
   // SIGCHLD is ignored only in the fixture, forcing its waitpid to fail.
   ProcessSpec reap_error;
-  reap_error.argv = {"/proc/self/exe", "--cap-test-reap-error"};
+  reap_error.argv = {self, "--cap-test-reap-error"};
   auto r_reap_error = run(runner, reap_error);
   EXPECT_TRUE(static_cast<bool>(r_reap_error));
   if (r_reap_error)
     EXPECT_EQ(r_reap_error->exit_code, 0);
 
   ProcessSpec isolated_fds;
-  isolated_fds.argv = {"/proc/self/exe", "--cap-test-isolated-fds"};
+  isolated_fds.argv = {self, "--cap-test-isolated-fds"};
   auto r_isolated_fds = run(runner, isolated_fds);
   EXPECT_TRUE(static_cast<bool>(r_isolated_fds));
   if (r_isolated_fds)
@@ -273,7 +231,7 @@ int main(int argc, char **argv) {
   // A direct argv child terminates itself; the runner must preserve signal
   // status.
   ProcessSpec signaled;
-  signaled.argv = {"/proc/self/exe", "--cap-test-raise-sigterm"};
+  signaled.argv = {self, "--cap-test-raise-sigterm"};
   auto r_signal = run(runner, signaled);
   EXPECT_TRUE(static_cast<bool>(r_signal));
   if (r_signal) {
@@ -314,7 +272,7 @@ int main(int argc, char **argv) {
               std::chrono::seconds(3));
 
   ProcessSpec streams;
-  streams.argv = {"/proc/self/exe", "--cap-test-streams"};
+  streams.argv = {self, "--cap-test-streams"};
   streams.stdin_bytes = early.stdin_bytes;
   auto r_streams = run(runner, streams);
   EXPECT_TRUE(static_cast<bool>(r_streams));
@@ -325,7 +283,7 @@ int main(int argc, char **argv) {
   }
 
   ProcessSpec descendant;
-  descendant.argv = {"/proc/self/exe", "--cap-test-descendant"};
+  descendant.argv = {self, "--cap-test-descendant"};
   const auto descendant_start = std::chrono::steady_clock::now();
   auto r_descendant = run(runner, descendant);
   EXPECT_TRUE(static_cast<bool>(r_descendant));
@@ -375,16 +333,37 @@ int main(int argc, char **argv) {
             "unsupported-capability");
   std::filesystem::remove(nonexec, pec);
 
-  // Fault injection: fork failure via RLIMIT_NPROC exhaustion
-  if (exhaust_forks()) {
+  // Non-root fork exhaustion preserves both limits and restores before checks.
+  if (::getuid() != 0) {
+    struct rlimit original{};
+    const int got_limit = ::getrlimit(RLIMIT_NPROC, &original);
+    EXPECT_EQ(got_limit, 0);
+    if (got_limit != 0)
+      return 1;
+    struct rlimit low = original;
+    low.rlim_cur = 1;
+    const int lowered = ::setrlimit(RLIMIT_NPROC, &low);
+    EXPECT_EQ(lowered, 0);
+    if (lowered != 0)
+      return 1;
     ProcessSpec forkfail;
     forkfail.argv = {"/bin/true"};
     auto r11 = run(runner, forkfail);
+    const int restored = ::setrlimit(RLIMIT_NPROC, &original);
+    EXPECT_EQ(restored, 0);
+    if (restored != 0)
+      return 1;
     EXPECT_TRUE(!r11);
-    EXPECT_EQ(cap::core::error_code_name(r11.error().code), "transient-io");
-    restore_forks();
+    if (!r11) {
+      EXPECT_EQ(cap::core::error_code_name(r11.error().code), "transient-io");
+      EXPECT_TRUE(r11.error().message.rfind("fork:", 0) == 0);
+    }
+    auto recovered = run(runner, forkfail);
+    EXPECT_TRUE(static_cast<bool>(recovered));
+    if (recovered)
+      EXPECT_EQ(recovered->exit_code, 0);
   } else {
-    std::cerr << "SKIP: fork-exhaustion fault unavailable (getrlimit failed)\n";
+    std::cerr << "SKIP: root can bypass RLIMIT_NPROC\n";
   }
 
   return cap_test::summary("cap-core process");

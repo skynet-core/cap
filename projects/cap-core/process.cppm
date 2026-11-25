@@ -16,12 +16,10 @@ module;
 #include <vector>
 
 #include <fcntl.h>
-#include <linux/close_range.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -56,6 +54,12 @@ public:
 
 export class LocalProcessRunner final : public IProcessRunner {
 public:
+  /// Runs the borrowed spec without modifying it; it must remain valid for the
+  /// duration of the call. Child exit, signal, and timeout outcomes produce a
+  /// result; invalid input, infrastructure failures, and known exec failures
+  /// produce diagnostics. Descriptor isolation failure is reported and
+  /// prevents exec rather than running without isolation.
+  /// Allocation and length errors may escape as exceptions.
   Result<ProcessResult> run(const ProcessSpec &spec) const override;
 };
 
@@ -177,7 +181,8 @@ Result<ProcessResult> LocalProcessRunner::run(const ProcessSpec &spec) const {
     if (cwd != nullptr && ::chdir(cwd) < 0) {
       _exit(126); // reported as plain exit 126; documented
     }
-    if (::syscall(SYS_close_range, 3u, UINT_MAX, CLOSE_RANGE_CLOEXEC) < 0) {
+    // Mark inherited descriptors close-on-exec; failure must prevent exec.
+    if (::close_range(3u, UINT_MAX, CLOSE_RANGE_CLOEXEC) < 0) {
       detail::report_exec_error(exec_err_pipe[1], -errno);
       _exit(125);
     }
