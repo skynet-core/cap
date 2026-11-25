@@ -26,6 +26,6 @@
 - Scheduler CPU/memory/fairness/cancellation: `cap-build` + `cap-core`; `docs/SCHEDULER.md`.
 - Strict/audit isolation and fingerprint versioning: `cap-build`, `cap-cache`, `cap-core`, `cap-toolchain`; `docs/BUILD-ISOLATION.md`.
 - Explain/trace/cache diagnostics: `cap-build`, `cap-cache`, `cap-cli`, `cap-quality`; `docs/BUILD-OBSERVABILITY.md`.
-- Parallel agent ownership and integration: all modules, root `AGENTS.md`; `docs/AGENT-COORDINATION.md`.
+- Branch policy and integration: `CONTRIBUTING.md`; project ownership lanes: `docs/ROADMAP.md`.
 - Verified pinned Boost bootstrap: `cap-bootstrap`, root Makefile; `docs/BOOST-POLICY.md`.
 - Future remote CAS/worker: proposed `cap-remote`/`cap-worker` only, pending ADR and module specifications; `docs/REMOTE-EXECUTION.md`.

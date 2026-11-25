@@ -26,7 +26,7 @@ dependency is required.
 
 ## Pre-review static checks
 
-Terra, Luna and fallback Qwen must format changed source and test files and pass all applicable static checks before submitting a patch. The [workflow profile](../tools/agent-harness/ai-workflow.yaml) lists absolute tool paths and command prefixes. Use those binaries, not versions resolved via `PATH`.
+Format changed source and test files and pass all applicable static checks before submitting a patch. Use the pinned tool installations, not unrelated versions resolved via `PATH`.
 
 | Changed code | Required checks |
 |---|---|

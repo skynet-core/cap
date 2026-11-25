@@ -43,5 +43,5 @@ PR description so reviewers and testers see the same instructions.
 
 Previews use package version `0.0.<run number>` and a tag bound to the full
 merge commit. They are not marked latest. Stable release publication is
-separate: apply the [approval gates](LOCAL-AGENT-OPERATIONS.md#verification-and-promotion)
+separate: apply the [approval gates](../CONTRIBUTING.md#release-approval)
 to the exact commit, target, and artifact digests.

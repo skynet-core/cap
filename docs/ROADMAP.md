@@ -23,7 +23,7 @@ All milestones require the quality gates in QUALITY.md. Sequence is dependency-b
 ## Phase 6 — Hardening / release
 Linux/macOS/Windows/FreeBSD coverage where supported, WASI and Emscripten, security/fuzz tests, offline bootstrap, stage-2 self-hosting, migration docs, release signing, benchmark baselines. Exit: reproducible supported-host release with documented exceptions.
 
-## Parallel agent lanes
+## Project ownership lanes
 Lane A core/bootstrap; B manifest/meta; C workspace/toolchain; D build/cache; E resolver/sources/lock; F tests/quality; G registry/plugin/CLI. Freeze shared CONTRACTS before parallel implementation; integrate at each phase exit.
 
 ## Phase 2A — LSP compilation database compatibility
@@ -37,8 +37,4 @@ Lane A core/bootstrap; B manifest/meta; C workspace/toolchain; D build/cache; E 
 GNU Make is an explicit cap bootstrap exception. Root Makefile downloads latest stable Boost sources, bootstraps upstream b2, and compiles selected Boost libraries. Release/CI builds pin and verify exact Boost revision. No CMake/Meson/Ninja backend for cap packages. See `BOOTSTRAP.md` and `BOOST-POLICY.md`.
 
 ## v1.4 sequencing amendment (supersedes milestone ordering where inconsistent)
-See `RELEASE-PLAN-v1.4.md` for M0–M6 vertical slices. Contract freeze and mock-backed parallel work precede agent lane implementation; integrate by dependency gates. Memory-aware scheduling, build explanations, trace schema and action isolation contracts must be designed with Phase 2, even when remote execution is deferred. Remote cache follows local CAS and verified action keys; remote workers follow strict sandbox and threat-model gates. `capd`, remote workers and a web trace viewer are optional later enhancements, not first-release blockers.
-
-## Development infrastructure track
-
-Before unattended parallel implementation, establish disposable execution environments, task-specific worktrees, frozen acceptance and a runner with transactional claims. Use M0 as the first integration fixture for the [agent workflow](LOCAL-AGENT-OPERATIONS.md). Verify the worker and revision limits, invalid model bindings, failed checks and stale verdicts. Exercise the production approval gate with a test target before permitting real publication. Measure independently accepted throughput at progressively higher concurrency.
+See `RELEASE-PLAN-v1.4.md` for M0–M6 vertical slices. Freeze contracts before parallel implementation and integrate in dependency order. Memory-aware scheduling, build explanations, trace schema and action isolation contracts must be designed with Phase 2, even when remote execution is deferred. Remote cache follows local CAS and verified action keys; remote workers follow strict sandbox and threat-model gates. `capd`, remote workers and a web trace viewer are optional later enhancements, not first-release blockers.

@@ -80,4 +80,4 @@ no longer marks covered after migration from the included header.
 ## Owner
 
 Lane A (cap-core). Baseline and waiver changes require milestone review per
-`docs/LOCAL-AGENT-OPERATIONS.md`.
+[the quality policy](../../docs/QUALITY.md#merge-and-release-gates).

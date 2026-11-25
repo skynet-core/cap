@@ -20,7 +20,7 @@
 ### M0/core/T03a — Atomic replacement and child signal regression tests
 
 - **Status** — Proposed for runner intake. No worker claim or milestone verdict exists.
-- **Owner and role** — Lane A, one Luna worker. Use the Luna binding from the current [workflow profile](../../tools/agent-harness/ai-workflow.yaml).
+- **Owner** — Lane A (core/bootstrap).
 - **Base and dependencies** — Planning baseline `caf85a347a31da297cd984c7f62437ccc3b14fd5`. Depends on the existing T01 and T02 filesystem and process contracts at that revision. The runner records the exact admitted base, frozen request and acceptance revisions before dispatch.
 - **Allowed paths** — `projects/cap-core/tests/filesystem_test.cpp` and `projects/cap-core/tests/process_test.cpp`. Add assertions under the existing API and preserve the existing fixtures and checks. If a fixture reveals a contract gap, return it to Sol for a separate task.
 

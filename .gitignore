@@ -6,6 +6,57 @@
 **/.cap/cache/
 **/.cap/private/
 
+# Local AI instructions, profiles, harnesses, and review records
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.agents/
+.ai/
+.opencode/
+.codex/
+.claude/
+.cursor/
+.aider.*
+opencode.json
+opencode.jsonc
+opencode-workflow.json
+codex-config.toml
+/.github/copilot-instructions.md
+/.github/instructions/
+/.github/prompts/
+/tools/agent-harness/
+/tools/*-agent-benchmark/
+/templates/AGENT-TASK.md
+/docs/ADR/0005-agent-workflow.md
+/docs/AGENT-COORDINATION.md
+/docs/AGENT-WORKFLOW.md
+/docs/HARNESS-CONFIGURATION.md
+/docs/LOCAL-AGENT-OPERATIONS.md
+/docs/M0-REVIEW-BUNDLE.md
+/CHANGELOG-v1.5.md
+
+# Scratch roots and generated binaries (including extensionless build outputs)
+/build/
+/build-*/
+/out/
+/tmp/
+/dist/
+/bin/
+/cap
+/amp
+/artifact
+.cache/
+__pycache__/
+*.log
+*.tmp
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+
 # Local editor databases and compiler outputs
 compile_commands.json
 /.cache/clangd/

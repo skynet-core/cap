@@ -12,5 +12,5 @@
 - [ ] Security checks, credentials isolation, download provenance, registry and toolchain verification pass.
 - [ ] Every public class/interface documented and contract-tested.
 - [ ] All frozen, applicable release checks pass on the exact candidate commit. Required evidence includes the acceptance revision and artifact provenance.
-- [ ] Independent Sol milestone approval and Astra final audit identify the verified candidate. The audit includes the production artifacts and target.
-- [ ] An authorized human approves the audited commit, artifact digests and target before production publication or deployment. Record the approval with the release evidence. See [Agent Development Operations](LOCAL-AGENT-OPERATIONS.md).
+- [ ] Independent milestone approval and final audit identify the verified candidate. The audit includes the production artifacts and target.
+- [ ] An authorized human approves the audited commit, artifact digests and target before production publication or deployment. Record the approval with the release evidence. See [Release approval](../CONTRIBUTING.md#release-approval).

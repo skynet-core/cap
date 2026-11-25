@@ -5,9 +5,11 @@
 Deliver a working native `cap` for binary, multi-binary, library and
 multi-project workspace builds, then complete the non-CI tasks in the
 [integrated roadmap](ROADMAP.md) in [M0–M6 order](RELEASE-PLAN-v1.4.md), followed
-by editor integration. Keep worktrees, builds, tests and evidence local. Do not
-configure Git remotes, CI or remote runners. Where future distribution features
-need a service, use local fixtures and do not publish or deploy to production.
+by editor integration. Keep builds, tests and private evidence local. Clean
+topic branches may be pushed under the [contributor policy](../CONTRIBUTING.md).
+This plan does not require changes to CI or remote runners. Where future
+distribution features need a service, use local fixtures and do not publish
+or deploy to production.
 CAP-owned C++ interfaces are C++20 named modules built in C++26 mode.
 
 Verify every milestone locally on its exact SHA under [the quality

@@ -103,8 +103,9 @@ licenses.
 `Makefile` includes `boost-fetch`, `boost-bootstrap`, `boost-build`, and `bootstrap`. The v1.3 policy used latest stable Boost by default; v1.4 supersedes this with explicit pinned version and verified commit for every Boost build. See `docs/BOOST-POLICY.md`. The M0 bootstrap produces the stage-1 status driver; it is distinct from `bootstrap-dev`.
 
 ## v1.4 engineering revision (specification only)
-This bundle adds normative scheduler, isolation, agent coordination and observability contracts, a staged release plan and future remote execution design. It strengthens bootstrap reproducibility: **Boost version and full commit must be explicitly provided**, rather than silently resolving `latest`. Obtain and authenticate a Boost pin before running Boost targets. Read `docs/RELEASE-PLAN-v1.4.md`, `docs/SCHEDULER.md`, `docs/BUILD-ISOLATION.md`, `docs/AGENT-COORDINATION.md`, `docs/BUILD-OBSERVABILITY.md`, and `docs/REMOTE-EXECUTION.md`. The original twenty-module scope remains intact; `cap-worker` and `cap-remote` are future proposals only.
+This bundle adds normative scheduler, isolation and observability contracts, a staged release plan and future remote execution design. It strengthens bootstrap reproducibility: **Boost version and full commit must be explicitly provided**, rather than silently resolving `latest`. Obtain and authenticate a Boost pin before running Boost targets. Read `docs/RELEASE-PLAN-v1.4.md`, `docs/SCHEDULER.md`, `docs/BUILD-ISOLATION.md`, `docs/BUILD-OBSERVABILITY.md`, and `docs/REMOTE-EXECUTION.md`. The original twenty-module scope remains intact; `cap-worker` and `cap-remote` are future proposals only.
 
-## Agent development workflow
+## Contributing
 
-The development workflow assigns intake, planning and independent milestone review to Sol. Up to three Terra and five Luna workers share the seven ownership lanes and work against frozen acceptance criteria. Qwen may author code and tests only when verified provider usage limits block both primary models. Astra audits final delivery, and production requires human approval. Commit and push code changes to `origin` topic branches. The [Linux build and test workflow](.github/workflows/ci.yml) checks pushes and pull requests in addition to [local verification](docs/QUALITY.md#merge-and-release-gates). See the [agent workflow](docs/AGENT-WORKFLOW.md) and [harness configuration](docs/HARNESS-CONFIGURATION.md).
+See [Contributing to CAP](CONTRIBUTING.md) for clean topic branches, push
+and review rules, and files that must stay local.
