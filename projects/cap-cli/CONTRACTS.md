@@ -19,9 +19,11 @@ names; multiple binaries use target-named subdirectories and the library uses
 `lib.<name>`, while a single target retains the invocation directory. Libraries
 produce `lib<name>.a` using the native archive executor and vetted public include
 directories. A selected binary does not implicitly depend on the library.
-One compilation database is
-atomically published there only after all builds succeed. No workspace-root
-database is written. Help performs no IO. Success prints an `artifact: PATH`
+Only after all builds succeed, the CLI passes the exact executed compile
+actions to `cap::compdb::publish_json` at `compile_commands.json` in that
+invocation directory. The publisher writes its exact export atomically and
+skips replacing identical bytes. No workspace-root database is written.
+Help performs no IO. Success prints an `artifact: PATH`
 line per target in selection order, followed by `compdb: PATH`; errors use canonical
 core diagnostics. This initial Linux implementation does not protect against
 concurrent hostile mutation of package or build-root paths.
@@ -42,9 +44,9 @@ archive and SDK operand order comes only from `build::plan_link_inputs`.
 Workspace outputs live under one fresh invocation directory in the owning
 workspace build root, with deterministic member/target-separated directories.
 Only requested roots are reported, in selection order. One compilation
-database contains only actually executed compile actions and is atomically
-published after every requested build succeeds. Invalid preflight or later
-execution failure does not publish a database or replace prior invocations.
+database follows the same publication rule after every requested build
+succeeds. Invalid preflight or later execution failure does not publish a
+database or replace prior invocations.
 Each workspace target receives only verified module bindings from successfully
 built archives in its prepared transitive member closure, merged in member
 order. Duplicate visible module names fail with a diagnostic naming the module.
