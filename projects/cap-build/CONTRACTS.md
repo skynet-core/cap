@@ -253,3 +253,37 @@ process, no synchronization primitives (ADR-0027 trivially satisfied):
   hash, dollar, tab) round-trip through `gcc -MD` and decode back to
   the original spellings. The M2 retained host-local report fixture was
   not checked in and is not ported.
+
+## Frozen G3 slice — build plan graph (2026-12-08)
+
+Ported 2026-12-08 from the M2 reference (`amp.build.plan` on
+`work/stage2-sdk-review-candidate`) into `cap.build.plan` (plan.cppm),
+re-verified against the M2 contract and adapted to this tree (behavior
+unchanged). Pure synchronous validation — no IO, no process, no
+synchronization primitives (ADR-0027 trivially satisfied). The M2
+scheduler that consumes this graph is ported in the follow-up slice
+with its ADR-0027 adaptation (the M2 mutex/condition_variable worker
+design is a banned-symbol violation and is re-expressed over
+std::atomics).
+
+- `ActionResources{cpu_weight, estimated_peak_memory_bytes}` — positive
+  scheduler hints; neither value enforces admission.
+- `PlanNode{action, predecessors, resources}` — one owned action, its
+  direct predecessor indices in caller order, and its hints.
+- `BuildPlan::create(nodes)` — validates and owns the graph without IO:
+  action shape (compile/archive/link only; absolute NUL-free directory;
+  nonempty argv with an absolute NUL-free executable; nonempty absolute
+  inputs; nonempty normalized absolute outputs — no empty/`.`/`..`
+  components, no trailing slash; exactly one output for non-compile
+  actions; strictly positive resources); per-node argument validity;
+  globally unique output identities; predecessor validity (in range, not
+  self, not repeated per node); every generated input has a distinct
+  direct producer; and acyclicity (Kahn topological check, skipped when
+  the input order is already topological). Failures are invalid_input
+  naming the offending node index. The plan borrows its nodes in the
+  original caller order until destroyed/moved; `nodes()` on an rvalue is
+  deleted.
+- Test: a dedicated validation suite (the M2 suite covered the plan
+  only through the scheduler test): valid graphs, order preservation,
+  and every documented rejection class including cycles and duplicate
+  producers.
