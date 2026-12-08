@@ -22,7 +22,7 @@
 | `SpscRing<T, Capacity>` | value (planned G1) | `try_push(T&&), try_pop(T&)`; bounded single-producer/single-consumer ring — see CONTRACTS.md |
 | `AtomicState` | value (planned G1) | `transition(expected, desired), load()`; CAS state machine with documented ordering |
 | `EventFlag` | value (planned G1) | sticky sequence counter + single-slot coroutine park/unpark handoff — see CONTRACTS.md |
-| `IProcessRunner::run_async` | interface method (planned G1) | awaitable `Result<ProcessResult>` over non-blocking pidfd/epoll waiting with process-group cancellation |
+| `IAsyncProcessRunner::run_async` | interface method (G1) | awaitable `Result<ProcessResult>` over non-blocking pidfd/epoll waiting with process-group cancellation; implemented by `LocalProcessRunner` |
 
 ## Implementation status
 
