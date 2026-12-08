@@ -107,3 +107,42 @@ implementation:
 - Out of scope for this slice: authentication beyond fixture patterns,
   registry publishing, plugin-mediated library imports (ADR-0010), cache
   garbage collection (G3).
+
+## Frozen G3 slice — fetch orchestration (2026-12-08)
+
+The first G3 increment composes the G2 fetchers into one pipeline stage:
+the `cap.sources.coordinator` module (coordinator.cppm) exposes
+`fetch_all(requests, dispatch, stop) -> FetchAllAwaitable` yielding
+`Result<std::vector<FetchOutcome>>`. Frozen here before implementation:
+
+- Input: one `FetchRequest` per EXTERNAL dependency (pin kind Path, Git
+  or Registry). Workspace-kind dependencies are in-tree members and
+  never reach `fetch_all` — the lock projector (cap.lock.project) covers
+  members; the caller (future CLI/plan wiring) filters them out of
+  resolved-dependency lists. The request list is copied into the driver
+  frame (the caller's span need not outlive the operation); the stop
+  token must outlive it (the fetcher rules).
+- Registry verification input: the caller fills `SourcePin.digest` (from
+  the registry index or a lock side-table); the coordinator passes pins
+  through verbatim and never invents or default digests.
+- Dispatch: `FetchDispatch` injects one borrowed `ISourceFetcher` per
+  kind; all must outlive every operation started with the dispatch. A
+  requested kind without a fetcher is `invalid_input` naming the
+  dependency.
+- Semantics: sequential, in request order (the parallel DAG arrives
+  with the M2 scheduler port — fixture 7); fail-fast: the first failed
+  fetch publishes its diagnostic verbatim and the operation yields
+  `unexpected` (no partial success — the fixture 6 negative-suite
+  rule); an empty request list succeeds with zero outcomes. Cancellation
+  is observed at the first fetcher entry (each fetcher checks the stop
+  token), yielding `cancellation`.
+- Composition: the driver is a coroutine that co_awaits each fetcher's
+  awaitable in turn (ADR-0027 async I/O boundaries); `FetchAllAwaitable`
+  is single-use, polls without a coroutine frame and parks through the
+  same lock-free EventFlag protocol. The owner-destroy quiescence rule
+  and the completed-operation session↔driver-frame cycle rule are
+  exactly those of the G2 fetchers: the G3 executor owns quiescence and
+  breaks the cycle at a quiescent point.
+- `FetchOutcome`: `{name, pin kind, verified FetchResult}`; output order
+  equals request order. No fetcher state is shared between requests;
+  each fetch's staging lifecycle belongs to its fetcher.

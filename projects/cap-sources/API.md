@@ -25,7 +25,11 @@ implemented or ABI-stable API.
 | `GitSource` | adapter | `resolve_ref(), fetch_commit()` |
 | `PathSource` | adapter | `snapshot(path)` |
 | `WorkspaceSource` | adapter | `resolve_member(name)` |
-| `SourceManager` | service | `source_for(identity), fetch_all()` |
+| `SourceManager` | service | superseded by the frozen G3 slice below (`fetch_all` free function + `FetchDispatch`) |
+| `fetch_all` | service (frozen G3) | `fetch_all(requests, dispatch, stop) -> FetchAllAwaitable` — sequential fail-fast fetch of external deps over the G2 fetchers; workspace members never arrive; see CONTRACTS.md "Frozen G3 slice" |
+| `FetchDispatch` | value (frozen G3) | `path, git, registry` — borrowed per-kind fetcher pointers |
+| `FetchOutcome` | value (frozen G3) | `name, kind, result` — verified fetch outcome in request order |
+| `FetchAllAwaitable` | awaitable (frozen G3) | single-use, frame-free polling, EventFlag park; G2 ownership rules apply |
 
 ## Interface and lifecycle contract
 
