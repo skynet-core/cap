@@ -90,9 +90,10 @@ deterministic subset for the release fixture):
     member name from an external source is `integrity_failure`
     (workspace members are authoritative).
   - Path dependencies pass the declared path through verbatim (the
-    writer/fetch layers validate containment); duplicates by name are
-    `invalid_input`.
+    writer/fetch layers validate containment).
   - Git dependencies pass url + declared rev through verbatim.
+  - A dependency name appearing more than once is `invalid_input` (all
+    source kinds).
   - Registry dependencies select the highest candidate version matching
     the requirement for that name; no match is `missing_resource`;
     duplicate `(name, version)` candidates are `invalid_input`; an empty
