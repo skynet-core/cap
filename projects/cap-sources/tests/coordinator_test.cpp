@@ -526,6 +526,170 @@ int main() {
     keep_alive.emplace_back(std::move(task));
   }
 
+  // fetch_cached (G3 slice 3): registry artifacts cached in the CAS —
+  // miss fetches and hands placement over, hit serves the verified blob
+  // without any fetch, a corrupted entry fails before any artifact is
+  // reported. Path pins pass through uncached.
+  {
+    const fs::path store_candidate =
+        fs::temp_directory_path() / ("cap-coord-store-" + pid_suffix + "-tmp");
+    fs::remove_all(store_candidate);
+    fs::create_directories(store_candidate);
+    auto canonical_store = filesystem.canonicalize(store_candidate.string());
+    assert(canonical_store);
+    if (!canonical_store) {
+      std::fprintf(stderr, "store root canonicalization failed\n");
+      std::abort();
+    }
+    const std::string store_root = *canonical_store;
+
+    // Registry pins without a declared digest: invalid_input before any
+    // cache access.
+    {
+      FetchRequest request;
+      request.name = registry_dep;
+      request.pin.kind = SourcePinKind::Registry;
+      request.pin.registry = registry_base;
+      request.pin.version = "1.0.0";
+      std::vector<FetchRequest> requests;
+      requests.push_back(std::move(request));
+      auto awaitable = cap::sources::fetch_cached(store_root, requests,
+                                                  dispatch, filesystem, stop);
+      auto result = drive_all(awaitable);
+      expect_error(result, ErrorCode::invalid_input, "no digest");
+    }
+
+    // Stop requested before the operation cancels at the first fetcher
+    // entry (the store is empty, so the request misses the cache and
+    // reaches the fetcher).
+    {
+      std::vector<FetchRequest> requests;
+      requests.push_back(registry_req());
+      cap::core::StopToken stopped;
+      stopped.request_stop();
+      auto awaitable = cap::sources::fetch_cached(store_root, requests,
+                                                  dispatch, filesystem,
+                                                  stopped);
+      auto result = drive_all(awaitable);
+      expect_error(result, ErrorCode::cancellation, "stop before start");
+    }
+
+    // Earlier fetch_all registry fetches left staging roots; clear them
+    // so the miss handoff check below is exact.
+    cleanup_staging("cap-registry-fetch-" + pid_suffix + "-");
+
+    // Miss: fetch via the server, store, hand placement over (the
+    // staging root is removed; the outcome points at the CAS blob).
+    {
+      std::vector<FetchRequest> requests;
+      requests.push_back(registry_req());
+      auto awaitable =
+          cap::sources::fetch_cached(store_root, requests, dispatch,
+                                     filesystem, stop);
+      auto result = drive_all(awaitable);
+      if (!result) {
+        std::fprintf(stderr, "fetch_cached miss failed: %s | fix: %s\n",
+                     result.error().message.c_str(),
+                     result.error().remediation.c_str());
+        std::abort();
+      }
+      assert(result->size() == 1);
+      assert((*result)[0].result.artifact_digest);
+      assert(*(*result)[0].result.artifact_digest == artifact_digest);
+      assert((*result)[0].result.artifact_path);
+      const std::string blob_path =
+          store_root + "/sha256-" + artifact_digest.hex();
+      assert(*(*result)[0].result.artifact_path == blob_path);
+      auto blob = filesystem.read(blob_path);
+      if (!blob) {
+        std::fprintf(stderr, "CAS blob missing after store\n");
+        std::abort();
+      }
+      assert(*blob == to_bytes(artifact_body));
+      // The staging root was removed (the store took over placement).
+      bool staging_left = false;
+      for (const auto &entry : fs::directory_iterator(fs::temp_directory_path())) {
+        if (entry.path()
+                .filename()
+                .string()
+                .rfind("cap-registry-fetch-" + pid_suffix + "-", 0) == 0)
+          staging_left = true;
+      }
+      assert(!staging_left);
+    }
+
+    // Path pin passes through uncached.
+    {
+      std::vector<FetchRequest> requests;
+      requests.push_back(path_req("libmember"));
+      auto awaitable =
+          cap::sources::fetch_cached(store_root, requests, dispatch,
+                                     filesystem, stop);
+      auto result = drive_all(awaitable);
+      if (!result) {
+        std::fprintf(stderr, "fetch_cached path passthrough failed: %s\n",
+                     result.error().message.c_str());
+        std::abort();
+      }
+      assert(result->size() == 1);
+      assert((*result)[0].kind == SourcePinKind::Path);
+      assert((*result)[0].result.manifest_digest);
+    }
+
+    // Empty request list: success with zero outcomes.
+    {
+      std::vector<FetchRequest> none;
+      auto awaitable = cap::sources::fetch_cached(store_root, none, dispatch,
+                                                  filesystem, stop);
+      auto result = drive_all(awaitable);
+      if (!result) {
+        std::fprintf(stderr, "empty fetch_cached failed: %s\n",
+                     result.error().message.c_str());
+        std::abort();
+      }
+      assert(result->empty());
+    }
+
+    // Hit with the server DOWN: the verified CAS blob serves the
+    // request without any fetch (proves the hit path skips the
+    // transport).
+    server.stop();
+    {
+      std::vector<FetchRequest> requests;
+      requests.push_back(registry_req());
+      auto awaitable =
+          cap::sources::fetch_cached(store_root, requests, dispatch,
+                                     filesystem, stop);
+      auto result = drive_all(awaitable);
+      if (!result) {
+        std::fprintf(stderr, "fetch_cached hit failed: %s | fix: %s\n",
+                     result.error().message.c_str(),
+                     result.error().remediation.c_str());
+        std::abort();
+      }
+      assert(result->size() == 1);
+      assert(*(*result)[0].result.artifact_digest == artifact_digest);
+      assert((*result)[0].result.artifact_path);
+      assert(*(*result)[0].result.artifact_path ==
+             store_root + "/sha256-" + artifact_digest.hex());
+    }
+
+    // Corrupted entry: the store's integrity_failure fails the
+    // operation before any artifact is reported (never re-fetches).
+    write_file(store_root + "/sha256-" + artifact_digest.hex(), "corrupted");
+    {
+      std::vector<FetchRequest> requests;
+      requests.push_back(registry_req());
+      auto awaitable =
+          cap::sources::fetch_cached(store_root, requests, dispatch,
+                                     filesystem, stop);
+      auto result = drive_all(awaitable);
+      expect_error(result, ErrorCode::integrity_failure, "corrupted entry");
+    }
+
+    fs::remove_all(store_candidate);
+  }
+
   server.stop();
   fs::remove_all(workspace_root);
   fs::remove_all(repo_root);

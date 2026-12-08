@@ -27,6 +27,7 @@ implemented or ABI-stable API.
 | `WorkspaceSource` | adapter | `resolve_member(name)` |
 | `SourceManager` | service | superseded by the frozen G3 slice below (`fetch_all` free function + `FetchDispatch`) |
 | `fetch_all` | service (frozen G3) | `fetch_all(requests, dispatch, stop) -> FetchAllAwaitable` — sequential fail-fast fetch of external deps over the G2 fetchers; workspace members never arrive; see CONTRACTS.md "Frozen G3 slice" |
+| `fetch_cached` | service (frozen G3) | `fetch_cached(store_root, requests, dispatch, fs, stop) -> FetchAllAwaitable` — cache-aware fetch: registry artifacts in the CAS keyed by the declared digest (hit = verified blob, no fetch; miss = fetch → verify → store → staging handoff; corrupted entry = `integrity_failure` before any artifact); path/git pass through uncached; see CONTRACTS.md "fetch_cached refinement" |
 | `FetchDispatch` | value (frozen G3) | `path, git, registry` — borrowed per-kind fetcher pointers |
 | `FetchOutcome` | value (frozen G3) | `name, kind, result` — verified fetch outcome in request order |
 | `FetchAllAwaitable` | awaitable (frozen G3) | single-use, frame-free polling, EventFlag park; G2 ownership rules apply |

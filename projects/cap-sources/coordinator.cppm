@@ -1,24 +1,32 @@
-// cap-sources coordinator: sequential fetch orchestration (G3 slice 1).
-// Normative contract: projects/cap-sources/CONTRACTS.md ("Frozen G3
-// slice — fetch orchestration", 2026-12-08). Composes the G2 fetchers
-// into one pipeline stage: fetch_all drives one fetch per request in
-// order, fail-fast, over the awaitable-first ISourceFetcher contract
-// (ADR-0027). Workspace members are in-tree and never reach this
-// module; registry digests arrive on the pins (caller-filled).
+// cap-sources coordinator: sequential fetch orchestration (G3 slices
+// 1 + 3). Normative contract: projects/cap-sources/CONTRACTS.md ("Frozen
+// G3 slice — fetch orchestration" + "fetch_cached refinement",
+// 2026-12-08). Composes the G2 fetchers into one pipeline stage:
+// fetch_all drives one fetch per request in order, fail-fast;
+// fetch_cached adds CAS-backed registry caching (hit = verified blob,
+// miss = fetch → verify → store → staging handoff). Both run over the
+// awaitable-first ISourceFetcher contract (ADR-0027). Workspace members
+// are in-tree and never reach this module; registry digests arrive on
+// the pins (caller-filled).
 module;
 
 #include <atomic>
 #include <coroutine>
 #include <expected>
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 export module cap.sources.coordinator;
 
+import cap.cache.local_store;
 import cap.core.diagnostic;
+import cap.core.digest;
+import cap.core.filesystem;
 import cap.core.stop_token;
 import cap.core.sync;
 import cap.sources;
@@ -88,6 +96,27 @@ FetchTask fetch_all_driver(std::shared_ptr<FetchAllSession> session,
                            FetchDispatch dispatch,
                            const cap::core::StopToken &stop);
 
+/// Driver coroutine: cache-aware fetch of every request in order,
+/// fail-fast (CONTRACTS.md "fetch_cached refinement"). Registry pins
+/// consult the CAS first (hit: verified blob, no fetch; miss: fetch,
+/// verify, store, staging handoff); path/git pins pass through. Never
+/// throws; every failure publishes a diagnostic verbatim. The filesystem
+/// and stop token must outlive the operation (the fetcher rules).
+/// @param[in] session Completion state published on finish.
+/// @param[in] store_root CAS root (owned frame copy; caller-owned and
+///        stable for the operation).
+/// @param[in] requests Owned request copy (frame-owned).
+/// @param[in] dispatch Per-kind fetcher pointers (frame-owned).
+/// @param[in] fs Borrowed filesystem adapter (cache + artifact reads).
+/// @param[in] stop Cancellation token; observed via the fetchers.
+/// @return FetchTask Suspended driver task.
+FetchTask fetch_cached_driver(std::shared_ptr<FetchAllSession> session,
+                              std::string store_root,
+                              std::vector<FetchRequest> requests,
+                              FetchDispatch dispatch,
+                              const cap::core::IFileSystem *fs,
+                              const cap::core::StopToken &stop);
+
 } // namespace detail
 
 /// Single-use awaitable yielding the result of one fetch_all operation.
@@ -137,6 +166,12 @@ private:
   friend FetchAllAwaitable fetch_all(std::span<const FetchRequest>,
                                      const FetchDispatch &,
                                      const cap::core::StopToken &);
+
+  friend FetchAllAwaitable fetch_cached(const std::string &,
+                                        std::span<const FetchRequest>,
+                                        const FetchDispatch &,
+                                        const cap::core::IFileSystem &,
+                                        const cap::core::StopToken &);
 };
 
 /// Fetches every request sequentially, in order, fail-fast (CONTRACTS.md
@@ -160,6 +195,35 @@ private:
 FetchAllAwaitable fetch_all(std::span<const FetchRequest> requests,
                             const FetchDispatch &dispatch,
                             const cap::core::StopToken &stop);
+
+/// Cache-aware fetch (CONTRACTS.md "fetch_cached refinement"): the same
+/// sequential fail-fast rules as fetch_all, with registry artifacts
+/// cached in the CAS keyed by their declared digest. A cache hit
+/// publishes the verified blob without fetching; a miss fetches, stores
+/// and hands placement over (the staging root is removed); a corrupted
+/// entry fails with the store's integrity_failure before any artifact is
+/// reported. Path and Git pins pass through uncached.
+/// @param[in] store_root CAS root; caller-owned, canonical and stable
+///        for the operation (the store validates it per call).
+/// @param[in] requests Borrowed requests, valid for this call (copied
+///        into the driver frame).
+/// @param[in] dispatch Borrowed per-kind fetchers; must outlive the
+///        operation.
+/// @param[in] fs Borrowed filesystem adapter (cache access + artifact
+///        reads); must outlive the operation.
+/// @param[in] stop Cancellation token; must outlive the operation.
+/// @return FetchAllAwaitable Awaitable yielding the verified outcomes,
+///         or invalid_input, cancellation, the store's integrity_failure
+///         (corrupted entry) or the first fetch/store failure's
+///         diagnostic.
+/// @throws std::bad_alloc, std::length_error While building the session
+///         or while the driver's first fetch starts (fetcher-documented
+///         throws).
+FetchAllAwaitable fetch_cached(const std::string &store_root,
+                               std::span<const FetchRequest> requests,
+                               const FetchDispatch &dispatch,
+                               const cap::core::IFileSystem &fs,
+                               const cap::core::StopToken &stop);
 
 } // namespace cap::sources
 
@@ -214,6 +278,126 @@ FetchTask fetch_all_driver(std::shared_ptr<FetchAllSession> session,
   session->flag.notify();
 }
 
+FetchTask fetch_cached_driver(std::shared_ptr<FetchAllSession> session,
+                              std::string store_root,
+                              std::vector<FetchRequest> requests,
+                              FetchDispatch dispatch,
+                              const cap::core::IFileSystem *fs,
+                              const cap::core::StopToken &stop) {
+  auto publish_error = [&](Diagnostic diagnostic) {
+    session->result = std::unexpected<Diagnostic>(std::move(diagnostic));
+    session->completed.store(true, std::memory_order_release);
+    session->flag.notify();
+  };
+
+  std::vector<FetchOutcome> outcomes;
+  outcomes.reserve(requests.size());
+  for (const FetchRequest &request : requests) {
+    if (request.pin.kind == SourcePinKind::Registry) {
+      // The CAS key is the pin's declared digest; checked before any
+      // cache access (the registry fetcher's rule, enforced here too).
+      if (!request.pin.digest) {
+        publish_error(make_diagnostic(
+            ErrorCode::invalid_input,
+            "registry dependency without a declared artifact digest: " +
+                request.name,
+            "declare the artifact digest; fetches verify before trusting"));
+        co_return;
+      }
+      const cap::core::Digest key = *request.pin.digest;
+      auto blob = cap::cache::load_blob(store_root, key, *fs);
+      if (!blob) {
+        // Corrupted (or otherwise failed) entry: fail before any
+        // artifact is reported — never silently re-fetch (Fixture 2).
+        publish_error(std::move(blob.error()));
+        co_return;
+      }
+      if (*blob) {
+        // Cache hit: the store verified the bytes; no fetch runs.
+        FetchResult result;
+        result.artifact_digest = key;
+        result.artifact_path = store_root + "/sha256-" + key.hex();
+        outcomes.push_back(
+            FetchOutcome{request.name, request.pin.kind, std::move(result)});
+        continue;
+      }
+      // Cache miss: fetch (the fetcher verifies), then store.
+      if (dispatch.registry == nullptr) {
+        publish_error(make_diagnostic(
+            ErrorCode::invalid_input,
+            "no fetcher for the pin kind of dependency " + request.name,
+            "provide a fetcher for every requested pin kind"));
+        co_return;
+      }
+      auto result = co_await dispatch.registry->fetch_async(request, stop);
+      if (!result) {
+        publish_error(std::move(result.error()));
+        co_return;
+      }
+      if (!result->artifact_path) {
+        publish_error(make_diagnostic(
+            ErrorCode::internal,
+            "registry fetcher published no artifact path for " +
+                request.name,
+            "the registry fetcher contract guarantees a staged artifact"));
+        co_return;
+      }
+      auto bytes = fs->read(*result->artifact_path);
+      if (!bytes) {
+        publish_error(std::move(bytes.error()));
+        co_return;
+      }
+      auto stored = cap::cache::store_blob(store_root, *bytes, *fs);
+      if (!stored) {
+        // Store failure: keep the staging root for inspection.
+        publish_error(std::move(stored.error()));
+        co_return;
+      }
+      // The store took over placement: remove the staging root and
+      // repoint the outcome at the CAS blob (best-effort cleanup).
+      std::error_code ec;
+      std::filesystem::remove_all(
+          std::filesystem::path(*result->artifact_path).parent_path(), ec);
+      result->artifact_digest = *stored;
+      result->artifact_path = store_root + "/sha256-" + stored->hex();
+      outcomes.push_back(
+          FetchOutcome{request.name, request.pin.kind, std::move(*result)});
+      continue;
+    }
+    // Path and Git pins pass through uncached (CONTRACTS.md
+    // "fetch_cached refinement").
+    const ISourceFetcher *fetcher = nullptr;
+    switch (request.pin.kind) {
+    case SourcePinKind::Path:
+      fetcher = dispatch.path;
+      break;
+    case SourcePinKind::Git:
+      fetcher = dispatch.git;
+      break;
+    case SourcePinKind::Registry:
+      fetcher = dispatch.registry; // unreachable: handled above
+      break;
+    }
+    if (fetcher == nullptr) {
+      publish_error(make_diagnostic(
+          ErrorCode::invalid_input,
+          "no fetcher for the pin kind of dependency " + request.name,
+          "provide a fetcher for every requested pin kind"));
+      co_return;
+    }
+    auto result = co_await fetcher->fetch_async(request, stop);
+    if (!result) {
+      publish_error(std::move(result.error()));
+      co_return;
+    }
+    outcomes.push_back(
+        FetchOutcome{request.name, request.pin.kind, std::move(*result)});
+  }
+  session->result = outcomes;
+  session->completed.store(true, std::memory_order_release);
+  session->flag.notify();
+}
+
 } // namespace cap::sources::detail
 
 namespace cap::sources {
@@ -227,6 +411,27 @@ FetchAllAwaitable fetch_all(std::span<const FetchRequest> requests,
   detail::FetchTask task = detail::fetch_all_driver(
       session, std::vector<FetchRequest>(requests.begin(), requests.end()),
       dispatch, stop);
+  task.handle.resume(); // runs until the first fetch parks or all complete
+  session->driver = std::make_shared<detail::FetchTask>(std::move(task));
+
+  FetchAllAwaitable awaitable;
+  awaitable.session_ = std::move(session);
+  return awaitable;
+}
+
+FetchAllAwaitable fetch_cached(const std::string &store_root,
+                               std::span<const FetchRequest> requests,
+                               const FetchDispatch &dispatch,
+                               const cap::core::IFileSystem &fs,
+                               const cap::core::StopToken &stop) {
+  auto session = std::make_shared<detail::FetchAllSession>();
+  // The request list and store root are copied into the frame; the
+  // dispatch pointers, filesystem and stop token are borrowed (outlive
+  // rules per the contract).
+  detail::FetchTask task = detail::fetch_cached_driver(
+      session, store_root,
+      std::vector<FetchRequest>(requests.begin(), requests.end()), dispatch,
+      &fs, stop);
   task.handle.resume(); // runs until the first fetch parks or all complete
   session->driver = std::make_shared<detail::FetchTask>(std::move(task));
 

@@ -146,3 +146,36 @@ the `cap.sources.coordinator` module (coordinator.cppm) exposes
 - `FetchOutcome`: `{name, pin kind, verified FetchResult}`; output order
   equals request order. No fetcher state is shared between requests;
   each fetch's staging lifecycle belongs to its fetcher.
+
+### fetch_cached refinement (2026-12-08, G3 slice 3)
+
+`cap.sources.coordinator` additionally exposes
+`fetch_cached(store_root, requests, dispatch, fs, stop) ->
+FetchAllAwaitable`: cache-aware orchestration over the same sequential
+fail-fast rules, caching registry artifacts in the CAS
+(`cap.cache.local_store`; module dependency cap-sources → cap.cache
+declared here). Frozen before implementation:
+
+- Registry pins only: the CAS key is the pin's declared artifact
+  `digest`; a registry pin without one is `invalid_input` (the same
+  rule as the registry fetcher, checked before any cache access).
+- Cache hit: `load_blob` returns the verified bytes (digest recomputed
+  by the store); no fetch runs; the outcome publishes
+  `artifact_digest` = the key and `artifact_path` = the CAS blob path
+  (`<store_root>/sha256-<hex>`). A corrupted entry yields the store's
+  `integrity_failure` verbatim and fails the operation before any
+  artifact is reported (Fixture 2 rule: corrupted cache fails loudly,
+  never silently re-fetches).
+- Cache miss: the registry fetcher runs (staged artifact, verified
+  digest); the staged bytes are read through the injected filesystem
+  and published with `store_blob`; on success the staging root is
+  removed (the store takes over placement) and the outcome repoints
+  `artifact_path` at the CAS blob. A store failure publishes
+  `transient_io` verbatim and keeps the staging root for inspection.
+- Path and Git pins pass through uncached (path sources are in-tree
+  bounded local I/O; the git identity→tree cache needs the tree
+  materialization contract that arrives with the plan-wiring slice —
+  deferred with this rationale, not waived).
+- Empty request lists succeed with zero outcomes; stop cancellation is
+  observed at the first fetcher entry; the owner-destroy quiescence and
+  session↔frame cycle rules are exactly `fetch_all`'s.
