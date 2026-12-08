@@ -140,7 +140,7 @@ bootstrap-dev:
 	    projects/cap-manifest/manifest.cppm projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
 	    projects/cap-workspace/dependencies.cppm projects/cap-lock/lock_local.cppm projects/cap-lock/project.cppm \
 	    projects/cap-resolver/resolver.cppm projects/cap-cache/local_store.cppm projects/cap-sources/sources.cppm projects/cap-sources/coordinator.cppm \
-	    projects/cap-build/actions.cppm projects/cap-build/modules.cppm projects/cap-build/plan.cppm projects/cap-build/scheduler.cppm projects/cap-build/depfile.cppm projects/cap-build/native_binary.cppm \
+	    projects/cap-build/actions.cppm projects/cap-build/action_key.cppm projects/cap-build/modules.cppm projects/cap-build/plan.cppm projects/cap-build/scheduler.cppm projects/cap-build/depfile.cppm projects/cap-build/native_binary.cppm \
 	    projects/cap-compdb/src/compdb.cppm projects/cap-toolchain/host.cppm \
 	    projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/standalone.cppm; do \
 	    obj=$$(echo "$${src}" | sed 's|/|__|g'); obj=$${obj%.cppm}.o; \
@@ -317,7 +317,8 @@ CAP_TEST_MODULES := \
   projects/cap-manifest/manifest.cppm \
   projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
   projects/cap-workspace/dependencies.cppm projects/cap-lock/project.cppm projects/cap-toolchain/host.cppm \
-  projects/cap-build/actions.cppm projects/cap-build/modules.cppm \
+  projects/cap-build/actions.cppm projects/cap-build/action_key.cppm \
+  projects/cap-build/modules.cppm \
   projects/cap-build/depfile.cppm projects/cap-build/plan.cppm \
   projects/cap-build/scheduler.cppm projects/cap-build/native_binary.cppm \
   projects/cap-compdb/src/compdb.cppm \
@@ -508,7 +509,14 @@ test-build: test-modules
 	$(call cap_test_build,projects/cap-build/tests/scheduled_native_test.cpp,scheduled_native_test); \
 	sched=$$(mktemp -d "$$s/sched.XXXXXXXX"); \
 	'$(TEST_BIN)/scheduled_native_test' '$(CXX)' '$(AR_TOOL)' "$$sched"; \
-	printf 'PASS cap-build: scheduled_native_test\n'
+	printf 'PASS cap-build: scheduled_native_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/action_key_test.cpp,action_key_test); \
+	'$(TEST_BIN)/action_key_test'; \
+	printf 'PASS cap-build: action_key_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/action_cache_test.cpp,action_cache_test); \
+	cache=$$(mktemp -d "$$s/acache.XXXXXXXX"); \
+	'$(TEST_BIN)/action_cache_test' '$(CXX)' "$$cache"; \
+	printf 'PASS cap-build: action_cache_test\n'
 
 test-cli: test-modules
 	@set -eu; \

@@ -17,11 +17,14 @@ module;
 
 export module cap.build.native_binary;
 
+import cap.build.action_key;
 import cap.build.actions;
 import cap.build.modules;
 import cap.build.plan;
 import cap.build.scheduler;
+import cap.cache.local_store;
 import cap.core.diagnostic;
+import cap.core.digest;
 import cap.core.filesystem;
 import cap.core.process;
 import cap.core.stop_token;
@@ -108,6 +111,10 @@ struct NativeSchedule {
 /// @param[in] schedule const NativeSchedule* — Optional borrowed target
 ///            policy; null runs serially, non-null schedules the target's
 ///            compiles + link under the admission limits.
+/// @param[in] cache_root const std::string* — Optional borrowed canonical
+///            stable CAS root for the compile action cache (CONTRACTS.md
+///            "Frozen G3 slice — action identity + cache lookup"); null
+///            disables the cache.
 /// @param[in] request const NativeBinaryRequest& — Required fields and path
 ///            constraints are documented above.
 /// @param[in] process_runner const cap::core::IProcessRunner& — Injected
@@ -128,7 +135,8 @@ cap::core::Result<NativeBinaryResult> run_native_binary(
     const cap::core::IProcessRunner &process_runner,
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
-    const NativeSchedule *schedule = nullptr);
+    const NativeSchedule *schedule = nullptr,
+    const std::string *cache_root = nullptr);
 
 /// Builds and verifies one static archive without reading or executing it.
 /// Requires an exclusive private cwd, absolute trusted archiver and
@@ -138,6 +146,10 @@ cap::core::Result<NativeBinaryResult> run_native_binary(
 /// @param[in] schedule const NativeSchedule* — Optional borrowed target
 ///            policy; null runs serially, non-null schedules the target's
 ///            compiles + archive under the admission limits.
+/// @param[in] cache_root const std::string* — Optional borrowed canonical
+///            stable CAS root for the compile action cache (CONTRACTS.md
+///            "Frozen G3 slice — action identity + cache lookup"); null
+///            disables the cache.
 /// @param[in] request const NativeArchiveRequest& — Required fields and path
 ///            constraints are documented above.
 /// @param[in] process_runner const cap::core::IProcessRunner& — Injected
@@ -158,7 +170,8 @@ cap::core::Result<NativeArchiveResult> run_native_archive(
     const cap::core::IProcessRunner &process_runner,
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
-    const NativeSchedule *schedule = nullptr);
+    const NativeSchedule *schedule = nullptr,
+    const std::string *cache_root = nullptr);
 } // namespace cap::build
 
 namespace cap::build {
@@ -254,38 +267,103 @@ auto verify_compile_outputs(
     const std::function<cap::core::Status(const std::string &)> &check_output)
     -> cap::core::Status;
 
-/// Adapts immutable native actions to the concurrent scheduler: direct
-/// process execution (run_action) then declared-output verification
-/// (verify_compile_outputs) — the M2 adapter semantics.
+/// Adapts immutable native actions to the concurrent scheduler and the
+/// optional action cache: direct process execution (run_action) then
+/// declared-output verification (verify_compile_outputs) — the M2
+/// adapter — wrapped by the frozen G3 action-cache flow (CONTRACTS.md
+/// "Frozen G3 slice — action identity + cache lookup").
 class NativeActionExecutor final : public IActionExecutor {
 public:
-  /// Borrows the concurrently callable process runner and verifier.
+  /// Borrows the concurrently callable process runner, verifier, cache
+  /// root and identity context.
   /// @param[in] runner const cap::core::IProcessRunner& — Direct runner.
   /// @param[in] check const std::function<cap::core::Status(const
   /// std::string&)>& — Output verifier.
+  /// @param[in] filesystem const cap::core::IFileSystem& — Input/output
+  ///        byte adapter for the cache flow.
+  /// @param[in] cache_root const std::string* — Optional CAS root; null
+  ///        disables the cache.
+  /// @param[in] context const ActionIdentityContext& — Frozen identity
+  ///        context for key computation.
   /// @return No value; stores borrowed references for the synchronous call.
   /// @note Does not throw.
   NativeActionExecutor(
       const cap::core::IProcessRunner &runner,
-      const std::function<cap::core::Status(const std::string &)> &check)
-      : runner_(runner), check_(check) {}
+      const std::function<cap::core::Status(const std::string &)> &check,
+      const cap::core::IFileSystem &filesystem,
+      const std::string *cache_root, const ActionIdentityContext &context)
+      : runner_(runner), check_(check), filesystem_(filesystem),
+        cache_root_(cache_root), context_(context) {}
 
-  /// Executes an action and verifies all declared outputs before
-  /// releasing it.
+  /// Serves a verified cache hit or executes an action and verifies all
+  /// declared outputs before releasing it.
   /// @param[in] action const Action& — Immutable planned action.
   /// @param[in] stop const cap::core::StopToken& — Borrowed cooperative
   ///        stop; synchronous runs carry no cancellation plumbing yet
   ///        (CONTRACTS.md scheduled native execution — deferred to the
   ///        Fixture 7 slice).
-  /// @return cap::core::Status — Success or process/output diagnostic.
+  /// @return cap::core::Status — Success or process/output/cache
+  ///         diagnostic.
   /// @throws Any exception from the runner or verifier.
   cap::core::Status execute(const Action &action,
                             const cap::core::StopToken &stop) const override {
     (void)stop;
+    std::optional<cap::core::Digest> key;
+    if (cache_root_ != nullptr) {
+      // Input digests (fail closed on missing/unreadable inputs).
+      std::vector<cap::core::Digest> digests;
+      digests.reserve(action.inputs.size());
+      for (const auto &input : action.inputs) {
+        auto bytes = filesystem_.read(input);
+        if (!bytes)
+          return std::unexpected(bytes.error());
+        digests.push_back(cap::core::Digest::from_bytes(*bytes));
+      }
+      auto computed = compute_action_key(action, context_, digests);
+      if (!computed)
+        return std::unexpected(computed.error());
+      key = *computed;
+      auto record = cap::cache::load_action_result(*cache_root_, *key,
+                                       action.outputs.size(), filesystem_);
+      if (!record)
+        // Corrupted entry: fail before any artifact is reported
+        // (Fixture 2 rule; never silently re-executes).
+        return std::unexpected(record.error());
+      if (*record) {
+        // Hit: materialize the verified outputs; skip execution.
+        const auto &outputs = **record;
+        for (std::size_t i = 0; i < action.outputs.size(); ++i) {
+          auto written = filesystem_.write_atomic(action.outputs[i],
+                                                  outputs[i].bytes);
+          if (!written)
+            return std::unexpected(written.error());
+        }
+        return {};
+      }
+    }
     auto result = run_action(action, runner_);
     if (!result)
       return std::unexpected(result.error());
-    return verify_compile_outputs(action, check_);
+    auto verified = verify_compile_outputs(action, check_);
+    if (!verified)
+      return verified;
+    if (cache_root_ != nullptr) {
+      // Miss: publish the executed outputs (atomic record publication;
+      // a publication failure propagates — fail closed).
+      std::vector<cap::cache::CachedOutput> outputs;
+      outputs.reserve(action.outputs.size());
+      for (const auto &output : action.outputs) {
+        auto bytes = filesystem_.read(output);
+        if (!bytes)
+          return std::unexpected(bytes.error());
+        outputs.push_back(cap::cache::CachedOutput{std::move(*bytes), false});
+      }
+      auto stored =
+          cap::cache::store_action_result(*cache_root_, *key, outputs, filesystem_);
+      if (!stored)
+        return std::unexpected(stored.error());
+    }
+    return {};
   }
 
 private:
@@ -294,7 +372,22 @@ private:
   /// const std::function<cap::core::Status(const std::string&)>& — Borrowed
   /// verifier.
   const std::function<cap::core::Status(const std::string &)> &check_;
+  /// const cap::core::IFileSystem& — Borrowed byte adapter.
+  const cap::core::IFileSystem &filesystem_;
+  /// const std::string* — Optional CAS root.
+  const std::string *cache_root_;
+  /// const ActionIdentityContext& — Borrowed frozen identity context.
+  const ActionIdentityContext &context_;
 };
+
+/// Converts \p s to its exact bytes (std::byte has no implicit char
+/// conversion).
+/// @param[in] s Source string.
+/// @return The source bytes in order.
+auto to_bytes(std::string_view s) -> std::vector<std::byte> {
+  const auto *first = reinterpret_cast<const std::byte *>(s.data());
+  return std::vector<std::byte>(first, first + s.size());
+}
 
 /// Derives compile-to-compile scheduling edges from the scanned module
 /// metadata: a consumer whose required_modules intersect a producer's
@@ -645,7 +738,8 @@ auto run_native(
     const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
-    const NativeSchedule *schedule = nullptr)
+    const NativeSchedule *schedule = nullptr,
+    const std::string *cache_root = nullptr)
     -> cap::core::Result<NativeExecutionResult> {
   if (!valid_path(directory) || !valid_path(tool) || directory.back() == '/' ||
       !valid_path(output) || !child_of(directory, output) || compiles.empty() ||
@@ -829,6 +923,22 @@ auto run_native(
     if (!emitted.contains(object))
       ordered_actions.push_back(action);
 
+  // Frozen G3 identity context for the action cache (CONTRACTS.md
+  // "Frozen G3 slice — action identity + cache lookup"): tool paths in
+  // request order + the terminal tool, the runner's env allowlist, the
+  // terminal output as the target identity.
+  std::string toolchain_text;
+  for (const auto &compile : compiles)
+    toolchain_text += compile.tool + "\n";
+  toolchain_text += tool + "\n";
+  const cap::core::Digest toolchain_digest =
+      cap::core::Digest::from_bytes(to_bytes(toolchain_text));
+  const cap::core::Digest environment_digest =
+      cap::core::Digest::from_bytes(to_bytes("PATH\n"));
+  const ActionIdentityContext identity_context{
+      1,               toolchain_digest,   environment_digest, output,
+      "default",       {},                 ActionIsolation::off};
+
   if (schedule != nullptr) {
     // Scheduled execution (CONTRACTS.md "Frozen G3 slice — scheduled
     // native execution"): freeze the module-order graph and run it
@@ -842,7 +952,8 @@ auto run_native(
     if (!plan)
       return std::unexpected(plan.error());
     const cap::core::StopToken stop;
-    NativeActionExecutor executor(runner, check_output);
+    NativeActionExecutor executor(runner, check_output, filesystem,
+                                  cache_root, identity_context);
     auto report = execute_plan(*plan, schedule->limits, executor, stop);
     if (!report)
       return std::unexpected(report.error());
@@ -864,13 +975,16 @@ auto run_native(
                                  std::move(provided_modules)};
   }
 
+  // The serial path shares the executor flow (cache + execution +
+  // verification); with a null cache root it is the former
+  // run_action + verify_compile_outputs loop.
+  NativeActionExecutor executor(runner, check_output, filesystem, cache_root,
+                                identity_context);
+  const cap::core::StopToken stop;
   for (const auto &action : ordered_actions) {
-    auto result = run_action(action, runner);
-    if (!result)
-      return std::unexpected(result.error());
-    auto verified = verify_compile_outputs(action, check_output);
-    if (!verified)
-      return std::unexpected(verified.error());
+    auto status = executor.execute(action, stop);
+    if (!status)
+      return std::unexpected(status.error());
   }
   auto result = run_action(terminal, runner);
   if (!result)
@@ -886,11 +1000,11 @@ cap::core::Result<NativeBinaryResult> run_native_binary(
     const NativeBinaryRequest &r, const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
-    const NativeSchedule *schedule) {
+    const NativeSchedule *schedule, const std::string *cache_root) {
   auto execution = run_native(
       r.directory, r.link_driver, r.executable, r.compiles, false,
       r.link_inputs, r.workspace_modules, runner, filesystem, check_output,
-      schedule);
+      schedule, cache_root);
   if (!execution)
     return std::unexpected(execution.error());
   return NativeBinaryResult{r.executable,
@@ -901,11 +1015,11 @@ cap::core::Result<NativeArchiveResult> run_native_archive(
     const NativeArchiveRequest &r, const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
-    const NativeSchedule *schedule) {
+    const NativeSchedule *schedule, const std::string *cache_root) {
   auto execution =
       run_native(r.directory, r.archiver, r.archive, r.compiles, true, {},
                  r.workspace_modules, runner, filesystem, check_output,
-                 schedule);
+                 schedule, cache_root);
   if (!execution)
     return std::unexpected(execution.error());
   return NativeArchiveResult{r.archive, std::move(execution->compile_actions),

@@ -369,3 +369,57 @@ Contract frozen before code:
   concurrently before release (the parallelism observable) and the
   artifact correctness path; the real-toolchain smoke patterns stay
   green through the unchanged serial default.
+
+## Frozen G3 slice — action identity + cache lookup (2026-12-08)
+
+The M2 action-identity port (`cap.build.action_key`, pure v1 SHA-256
+fingerprint; wire domain renamed `amp.action-key` -> `cap.action-key`
+per ADR-0023 with the M2 golden reproduced exactly before the rename
+and the test golden regenerated deterministically) plus the new
+execution-cache wiring frozen here before code:
+
+- `run_native_binary`/`run_native_archive` take an optional borrowed
+  `const std::string *cache_root` — the caller-owned canonical stable
+  CAS root (the store validates it per call). Null keeps the
+  uncached behavior byte-for-byte. The CLI does not pass it yet:
+  enabling it on header-dependent trees requires the depfile
+  prerequisite tracking of the follow-up slice (plan_compile's argv
+  carries no -MD/-MF today — an M1 frozen planner contract — so
+  prerequisite observation is its own refinement slice); recorded with
+  rationale, not waived.
+- Compile actions only are cached (the expensive unit); the terminal
+  (archive/link) always executes and is never recorded — executable
+  materialization needs a file-mode operation outside the injected
+  seam and terminals are cheap (recorded).
+- Per compile action (inside NativeActionExecutor, so the serial and
+  scheduled paths share one flow):
+  1. Input digests: every action input file is read through the
+     injected filesystem and hashed (missing/unreadable input
+     propagates its diagnostic — fail closed).
+  2. Key: compute_action_key(action, context, digests). The frozen
+     context: protocol version 1; toolchain digest = SHA-256 of the
+     target's tool paths (compile tools in request order, then the
+     terminal tool, newline-separated; recorded shortcut: in-place
+     tool replacement at the same path is not detected — version
+     probing is G5 hardening); environment digest = SHA-256 of the
+     runner's env allowlist ("PATH"; recorded: allowlist identity,
+     not env values); target = the terminal output path; profile =
+     "default"; features empty; isolation off.
+  3. Lookup: load_action_result(cache_root, key, outputs.size()). A
+     corrupted entry yields the store's integrity_failure verbatim and
+     fails the build (Fixture 2 rule: corrupted cache fails before any
+     artifact is reported; never silently re-executes). A missing
+     record — or a missing referenced blob — is a miss.
+  4. Hit: each output is materialized with write_atomic (the verified
+     blob bytes); the action does not execute.
+  5. Miss: execute (run_action + declared-output verification), then
+     the outputs are read and published with store_action_result
+     (atomic record publication; a publication failure propagates —
+     fail closed, recorded).
+- Soundness note: module consumers read the producer's BMI at lookup
+  time; the scheduler edge / module order guarantees the producer ran
+  (or materialized) first, so the BMI exists and the consumer's key
+  covers its exact bytes.
+- Header-level invalidation (depfile prerequisites inside the key) is
+  the follow-up slice's deliverable; until it lands the cache must not
+  be enabled from the CLI (above).
