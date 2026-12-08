@@ -1,5 +1,11 @@
 # Linux release packaging
 
+> **Status 2026-12-08:** the GitHub Actions workflows described below are
+> disabled by owner direction (files in `.github/workflows-disabled/`, remote
+> workflows disabled). Packaging and install checks run locally with the same
+> commands until an explicit amendment re-enables them. See
+> [GOAL-linux-pm-release.md](GOAL-linux-pm-release.md).
+
 This page describes the current Linux workflow. The [tier-one delivery plan](ADR/0025-native-platform-support.md#tier-one-qualification-and-delivery)
 adds Linux AArch64 and native FreeBSD `.pkg` and tarball release checks on
 both FreeBSD architectures; those jobs and assets are not yet qualified.

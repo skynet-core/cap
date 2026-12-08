@@ -106,8 +106,10 @@ contracts; they may not reimplement logic.
 ### 4. Enforcement
 
 1. **Banned-symbol static check** over production sources (release modules
-   plus bootstrap), wired into CI and the pre-review static checks in
-   `QUALITY.md`. Test directories are excluded by path, never by suppression.
+   plus bootstrap), wired into the local `make check` runner and the
+   pre-review static checks in `QUALITY.md` (GitHub Actions CI is disabled
+   2026-12-08 by owner direction; re-enabling requires an explicit
+   amendment). Test directories are excluded by path, never by suppression.
 2. **TSan jobs** for every concurrency suite, including lock-free stress
    (contention, cancellation, shutdown races). TSan-clean is necessary, not
    sufficient: lock-free bugs (ABA, reclamation) need targeted stress tests.
