@@ -1,7 +1,7 @@
 # Mandatory engineering quality standard
 
 ## Code quality
-C++26 mandatory for cap implementation. SOLID mandatory and reviewed at every public boundary. Strong types, explicit ownership, RAII, `std::expected`-style errors, no unchecked exceptions across module boundaries, cancellation-aware process/network APIs, structured diagnostics. Prefer Boost.Asio/Process/Graph/JSON when appropriate; TOML parser such as toml++; SQLite for cache metadata. C++26 reflection only behind `cap-meta` and proven compiling fixtures. All nontrivial APIs require contracts, invariants and negative tests.
+C++26 mandatory for cap implementation. SOLID mandatory and reviewed at every public boundary. Strong types, explicit ownership, RAII, `std::expected`-style errors, no unchecked exceptions across module boundaries, cancellation-aware process/network APIs, structured diagnostics. Prefer Boost.Process/Graph/JSON when appropriate; Boost.Asio is excluded from production paths and SQLite for cache metadata is allowed only where profiling shows no hot-path blocking, per the lock-free policy in [ADR-0027](ADR/0027-lock-free-coroutine-concurrency.md) (the lock-free CAS record format is preferred). TOML parser such as toml++. C++26 reflection only behind `cap-meta` and proven compiling fixtures. All nontrivial APIs require contracts, invariants and negative tests.
 
 ## C++ Core Guidelines review
 
@@ -36,10 +36,9 @@ Format changed source and test files and pass all applicable static checks befor
 
 Pass means no formatting differences, warnings or lint/type errors in the checked scope. Record the exact commit, tool versions, commands, checked files or build configurations, exit statuses and diagnostics. A missing tool or compile command, incomplete diagnostics, stale evidence or a failed or skipped applicable check blocks review. Record non-applicability only when the change does not touch that language; workers must not suppress findings or weaken check settings to pass. These checks do not replace tests, sanitizers or the separate compilation database compatibility gate below.
 
-## Coverage gates (initial policy)
-- Each production module: >=85% line and >=75% branch coverage where instrumented coverage is supported.
-- Resolver, lockfile, source selection, security-sensitive extraction and action fingerprinting: >=95% line coverage.
-- Coverage must include unit and integration suites; exclusions must be documented and reviewed; generated code and external vendored code excluded explicitly.
+## Coverage gates
+- Linux PM release gate (frozen 2026-12-08, see [GOAL-linux-pm-release.md](GOAL-linux-pm-release.md)): every production module must reach >=95% line and >=95% branch coverage on the exact candidate commit, where instrumented coverage is supported. The earlier initial policy (>=85% line / >=75% branch; >=95% line for resolver, lockfile, source selection, security-sensitive extraction and action fingerprinting) is superseded for that release.
+- Coverage must include unit and integration suites; exclusions must be documented and reviewed; generated code and external vendored code excluded explicitly. A module below the release gate needs an explicit human-approved waiver recorded before candidate freeze; silent exclusions are not waivers.
 - Coverage does not replace property-based, fuzz, fault-injection or integration tests.
 
 ## Testing matrix
@@ -50,8 +49,11 @@ For platform delivery, follow the [native qualification matrix](ADR/0025-native-
 ## Sanitizers
 ASan+UBSan on supported Clang configurations; TSan in separate jobs for concurrency; MSan only with fully instrumented compatible runtime/dependencies; leak checks where available. Reject unsupported sanitizer combinations; never claim universal support.
 
+## Concurrency conformance (ADR-0027)
+Production sources are lock-free: no `std::mutex`, `std::shared_mutex`, `std::recursive_mutex`, `std::condition_variable`, `std::call_once`, `std::promise`/`std::future` or equivalent blocking synchronization; all shared state is synchronized with `std::atomics` whose memory ordering is documented per the source documentation contract. Asynchronous I/O boundaries expose C++20 coroutine awaitables; scheduler and worker threads never block. Tests and fixtures are exempt. Enforced by a banned-symbol static check over production sources (CI and pre-review), TSan stress suites, contention/cancellation stress tests, and `perf` evidence of no futex contention on hot paths. Boost.Asio is not used in production paths.
+
 ## Benchmark and profiling policy
-Each performance-sensitive module must define named benchmarks, fixed input datasets, warmup, repetition, baseline, environment/toolchain metadata, median and dispersion, regression budget and profiler output. Default regression review threshold: >10% sustained median slowdown or >10% memory growth, subject to variance and approved exceptions. Track resolver graph sizes, scheduler throughput, cache hit/miss latency, TOML parsing, source scanning, toolchain download/extract and registry operations. Profile before optimization and archive before/after evidence.
+Each performance-sensitive module must define named benchmarks, fixed input datasets, warmup, repetition, baseline, environment/toolchain metadata, median and dispersion, regression budget and profiler output. Release-candidate regression budgets ([GOAL-linux-pm-release.md](GOAL-linux-pm-release.md)): no sustained median slowdown >3%, no p99 tail-latency spike >10%, and no memory growth >5% versus the recorded baseline, subject to variance and approved exceptions. Other changes keep the default review threshold of >10% sustained median slowdown or >10% memory growth. Track resolver graph sizes, scheduler throughput, cache hit/miss latency, TOML parsing, source scanning, toolchain download/extract and registry operations. Profile before optimization and archive before/after evidence.
 
 ## Merge and release gates
 Run the applicable checks locally on the exact candidate commit: build with the pinned C++26 toolchain, unit/integration/golden tests, coverage, sanitizers on supported targets, format/static analysis, license/security checks, bootstrap-from-clean-host smoke, self-host stage comparison, frozen/offline build smoke, documentation/API contract updates. Also require the [Linux build and test job](../.github/workflows/ci.yml) on the exact candidate SHA. It checks the compiler/module probe, source-built Boost and stage-1 bootstrap, core unit tests, the development CLI, and the four native build modes. It does not test `make self-host` or replace local sanitizer, coverage, or editor gates. Record the commit, toolchain, commands, exit statuses, logs and CI URL; document unsupported configurations without marking them passed. All regressions need a test. No fabricated benchmarks or green checks. Waivers must state owner, reason, expiry and mitigation.

@@ -38,3 +38,6 @@ GNU Make is an explicit cap bootstrap exception. Root Makefile downloads latest 
 
 ## v1.4 sequencing amendment (supersedes milestone ordering where inconsistent)
 See `RELEASE-PLAN-v1.4.md` for M0–M6 vertical slices. Freeze contracts before parallel implementation and integrate in dependency order. Memory-aware scheduling, build explanations, trace schema and action isolation contracts must be designed with Phase 2, even when remote execution is deferred. Remote cache follows local CAS and verified action keys; remote workers follow strict sandbox and threat-model gates. `capd`, remote workers and a web trace viewer are optional later enhancements, not first-release blockers.
+
+## Linux PM release goal (frozen 2026-12-08)
+[GOAL-linux-pm-release.md](GOAL-linux-pm-release.md) freezes the first working package-manager release (Linux x86-64) as milestones G0–G5 on `milestone/linux-pm`, based on the CAP public lineage. Concurrency rules are [ADR-0027](ADR/0027-lock-free-coroutine-concurrency.md); coverage and benchmark gates are amended in QUALITY.md. This supersedes the M0–M6 ordering for that release only; registry publishing, plugins, editor integration and stage-2 self-hosting remain deferred.
