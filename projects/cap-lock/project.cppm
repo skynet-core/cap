@@ -8,6 +8,7 @@
 // subset and never reach this module.
 module;
 
+#include <algorithm>
 #include <expected>
 #include <optional>
 #include <string>
@@ -97,6 +98,14 @@ Result<std::string> project_workspace_lock(const cap::core::IFileSystem &fs,
 
   std::vector<LocalLockPackage> rows;
   rows.reserve(workspace.members.size());
+  // Member package names: only these become v1 lock edges (external
+  // git/registry/non-member declarations never enter the v1 lock —
+  // CONTRACTS.md "Projector refinement", ADR-0020's v1 subset rule).
+  std::vector<std::string> member_names;
+  member_names.reserve(workspace.members.size());
+  for (const cap::workspace::PackageMember &member : workspace.members)
+    if (member.manifest.package)
+      member_names.push_back(member.manifest.package->name);
   for (const cap::workspace::PackageMember &member : workspace.members) {
     if (!member.manifest.package)
       return detail::project_error<std::string>(
@@ -145,7 +154,9 @@ Result<std::string> project_workspace_lock(const cap::core::IFileSystem &fs,
     row.manifest_digest = manifest_digest;
     for (const cap::manifest::Dependency &dependency :
          member.manifest.dependencies)
-      row.dependencies.push_back(dependency.name);
+      if (std::find(member_names.begin(), member_names.end(),
+                    dependency.name) != member_names.end())
+        row.dependencies.push_back(dependency.name);
     rows.push_back(std::move(row));
   }
 

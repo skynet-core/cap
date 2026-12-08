@@ -114,3 +114,74 @@ See [API.md](API.md). Every type there requires a public contract and verificati
 
 ## v1.4 normative additions
 Render structured cache-miss reasons, resource limits and trace output without leaking secrets. Unsupported isolation modes or flags must return explicit diagnostics, never silently fall back.
+
+## Frozen G3 slice — dependency pipeline (2026-12-08)
+
+`cap.cli.pipeline` (pipeline.cppm) is the orchestration stage that wires
+the frozen G2/G3 machinery into the build flow (Fixture 1's
+resolve/fetch/lock observables). Per the frozen architecture cap-build
+does not resolve or fetch — the stage lives in the CLI orchestrator
+layer. Frozen before implementation (refined once before code: the
+fetch stage is the already-frozen awaitable `fetch_cached`, so the
+pipeline's synchronous half is a plan function — no third copy of the
+session/awaitable machinery):
+
+- Inputs: the loaded workspace, the declaring consumer member's root
+  (manifest dependency paths are member-relative), the consumer's
+  declared manifest dependencies (`cap.manifest::Dependency`), the
+  injected registry index
+  (`RegistryIndexRecord{name, version text, artifact_digest, base_url}`
+  — fixture: checked-in index; later: read-only registry client
+  metadata), and the injected filesystem. Version texts parse through
+  `resolver::Version::parse` (malformed is invalid_input naming the
+  record index).
+- `plan_dependency_pipeline(workspace, consumer_root, dependencies,
+  index, fs) -> Result<DependencyAcquisitionPlan>` — synchronous:
+  1. Map each manifest dependency to a resolver dependency — Git kind
+     (url/rev verbatim), Registry kind (registry + requirement = the
+     manifest version text); a Path dependency is canonicalized against
+     the consumer root and matched against the members: name + member
+     root -> Workspace kind (requirement empty; the member is
+     authoritative), name mismatch on a member path -> invalid_input
+     (mirroring the workspace flow), no member match -> Path kind whose
+     pin path is the workspace-relative spelling of the canonical
+     absolute path (the fetcher's containment rules fail closed on
+     escape).
+  2. `resolver::resolve(mapped, workspace member names, index
+     candidates)` — member names are the `[package].name` of
+     package-bearing members; unsatisfiable requirements and shadowing
+     yield the resolver's diagnostics verbatim (Fixture 6).
+  3. A resolved Registry dependency's artifact digest and registry base
+     url come from the index record matched by (name, resolved version —
+     compared as parsed versions, not text); a missing record is
+     invalid_input (every candidate the index offers must declare its
+     digest and base url). The fetch pin's `registry` is the record's
+     base url — the manifest's registry name is retained verbatim for
+     future multi-registry dispatch, not resolved in this slice.
+  4. Render the members' ADR-0020 v1 lock through `cap.lock.project`
+     (external sources never enter the v1 lock); when `cap.lock`
+     already exists at the workspace root, the rendered bytes must equal
+     the committed bytes — a mismatch fails with invalid_input "lockfile
+     drift" (Fixture 6: manifest edited after lock), checked BEFORE any
+     fetch; a missing lock is fine (the plan carries the rendered text
+     for the caller to write); other read errors propagate.
+- `DependencyAcquisitionPlan{requests, lock_toml}` — one FetchRequest
+  per fetched resolved dependency in resolution order (registry pins
+  carry the index digest; Workspace-kind resolved dependencies produce
+  no request — in-tree members are covered by the workspace build flow)
+  plus the rendered lock text.
+- The fetch stage is `cap.sources.coordinator::fetch_cached(store_root,
+  plan.requests, dispatch, fs, stop)` — sequential fail-fast with
+  CAS-cached registry artifacts; fetcher/store diagnostics propagate
+  verbatim (Fixture 6 missing source / digest mismatch / corrupted
+  cache). The caller (CLI flow, tests) drives the awaitable and
+  combines `plan.lock_toml` with the verified outcomes.
+- Workspace members are never fetched by this stage (in-tree; the
+  existing workspace dependency flow covers build order). A resolved
+  path pin inside the workspace is verified by PathSourceFetcher's
+  containment rules. Module dependencies cap-cli → cap.workspace,
+  cap.manifest, cap.resolver, cap.sources, cap.sources.coordinator and
+  cap.lock.project are declared here (all frozen modules).
+- Interim: the `cap build` command boundary wiring (invoking the stage
+  from the CLI flow) is the follow-up slice; this slice provides the
+  stage plus fixture tests and changes no command behavior.

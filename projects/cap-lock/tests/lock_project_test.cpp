@@ -198,8 +198,10 @@ int main(int argc, char **argv) {
     fs::remove_all(mixed_root);
   }
 
-  // A dependency on a non-member name is rejected by the writer's graph
-  // rules (unknown dependency), not silently dropped.
+  // A dependency on a non-member name never enters the v1 lock: the
+  // projector records member edges only (CONTRACTS.md "Projector
+  // refinement — external dependencies are not v1 edges"); the writer's
+  // unknown-edge rejection stays pinned by the cap.lock.local suite.
   {
     const fs::path ghost_root =
         fs::temp_directory_path() / ("cap-lock-project-ghost-" +
@@ -223,13 +225,15 @@ int main(int argc, char **argv) {
         cap::workspace::load_workspace(ghost_root.string(), filesystem);
     assert(workspace);
     auto lock = cap::lock::project_workspace_lock(filesystem, *workspace);
-    assert(!lock);
-    if (lock) {
-      std::fprintf(stderr, "ghost dependency was accepted\n");
+    assert(lock);
+    if (!lock) {
+      std::fprintf(stderr, "ghost-filtered projection failed: %s\n",
+                   lock.error().message.c_str());
       std::abort();
     }
-    assert(lock.error().code == cap::core::ErrorCode::invalid_input);
-    assert(!lock.error().message.empty());
+    // The member row is present; the ghost edge is not.
+    assert(lock->find("name = \"app\"") != std::string::npos);
+    assert(lock->find("ghost") == std::string::npos);
     fs::remove_all(ghost_root);
   }
 

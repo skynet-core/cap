@@ -76,6 +76,9 @@ plans, executes targets, and publishes the database in that order.
 | `DiagnosticRenderer` | interface | `render(Diagnostic,format)` |
 | `ConfigLoader` | service | `merge(global,workspace,local,cli)` |
 | `ProgressReporter` | interface | `start(), update(), finish()` |
+| `RegistryIndexRecord` | value (frozen G3) | `name, version (text), artifact_digest, base_url` — injected candidate/artifact index entry; the fetch pin's registry is the record's base url (cap.cli.pipeline) |
+| `plan_dependency_pipeline` | service (frozen G3) | `plan_dependency_pipeline(workspace, consumer_root, deps, index, fs) -> Result<DependencyAcquisitionPlan>` — map (path deps matched against members: Workspace/Path kinds) → resolve → digest → lock projection (+ drift check before any fetch); the fetch stage is the awaitable `fetch_cached` over `plan.requests`; see CONTRACTS.md "Frozen G3 slice — dependency pipeline" |
+| `DependencyAcquisitionPlan` | value (frozen G3) | `requests, lock_toml` — fetch requests in resolution order + the rendered members lock |
 
 ## Interface and lifecycle contract
 

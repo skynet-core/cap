@@ -41,3 +41,20 @@ Every public API has documented pre/postconditions, unit and integration tests, 
 
 ## Exhaustive planned type inventory
 See [API.md](API.md). Every type there requires a public contract and verification before merge.
+
+## Projector refinement — external dependencies are not v1 edges (2026-12-08, G3)
+
+`project_workspace_lock` records only workspace-member edges: a declared
+dependency whose name matches a member's `[package].name` becomes a lock
+`dependencies` edge; a name that matches no member (an external git /
+registry / non-member path declaration) never enters the v1 lock —
+consistent with ADR-0020's "external sources ... out of the v1 subset"
+and with the resolver's shadowing rule (an external declaration named
+like a member fails resolution before projection). Self/duplicate/cycle
+validation of the remaining member edges is unchanged; the ADR-pinned
+golden fixture is unaffected (its only edge is a member edge), and the
+projector test's former non-member-name rejection pin is replaced by
+the filtering pin in the same slice. External
+version pinning in the lock (rebuild reproducibility beyond a
+deterministic fixture index) is a future ADR amendment, not a G3
+fixture requirement.
