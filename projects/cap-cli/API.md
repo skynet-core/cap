@@ -79,6 +79,8 @@ plans, executes targets, and publishes the database in that order.
 | `RegistryIndexRecord` | value (frozen G3) | `name, version (text), artifact_digest, base_url` — injected candidate/artifact index entry; the fetch pin's registry is the record's base url (cap.cli.pipeline) |
 | `plan_dependency_pipeline` | service (frozen G3) | `plan_dependency_pipeline(workspace, consumer_root, deps, index, fs) -> Result<DependencyAcquisitionPlan>` — map (path deps matched against members: Workspace/Path kinds) → resolve → digest → lock projection (+ drift check before any fetch); the fetch stage is the awaitable `fetch_cached` over `plan.requests`; see CONTRACTS.md "Frozen G3 slice — dependency pipeline" |
 | `DependencyAcquisitionPlan` | value (frozen G3) | `requests, lock_toml` — fetch requests in resolution order + the rendered members lock |
+| `load_registry_index` | service (frozen G3) | `load_registry_index(fs, path) -> Result<vector<RegistryIndexRecord>>` — strict frozen v1 JSON index parse (index-version 1; name/version/digest/base_url records; 64-lowercase-hex digests); see CONTRACTS.md "Standalone refinement" |
+| build flags (frozen G3) | options | `--git PATH --curl PATH --registry-index PATH` — optional absolute tool/index paths, required only when the build has git/registry dependency requests; the workspace build flow stages the pipeline before any build work |
 
 ## Interface and lifecycle contract
 

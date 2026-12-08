@@ -8,9 +8,13 @@
 // cap.sources.coordinator::fetch_cached over the plan's requests.
 module;
 
+#include <boost/json.hpp>
+
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -58,13 +62,31 @@ struct RegistryIndexRecord {
 /// (CLI flow, tests) drives the awaitable and combines the verified
 /// outcomes with \c lock_toml.
 struct DependencyAcquisitionPlan {
-  /// One fetch request per resolved dependency (resolution order);
-  /// registry pins carry the index digest.
+  /// One fetch request per fetched resolved dependency in resolution
+  /// order (registry pins carry the index digest; Workspace-kind
+  /// resolved dependencies produce no request — in-tree members are
+  /// covered by the workspace build flow) plus the rendered lock text.
   std::vector<cap::sources::FetchRequest> requests;
   /// Rendered canonical ADR-0020 v1 lock text (workspace members only;
   /// external sources never enter the v1 lock).
   std::string lock_toml;
 };
+
+/// Loads and strictly validates the frozen v1 registry index (the JSON
+/// format frozen in CONTRACTS.md "Standalone refinement"): an object
+/// with exactly `index-version` (integer 1) and `records` (an array of
+/// objects with exactly `name`, `version`, `digest` (64 lowercase hex
+/// digits) and `base_url`, all strings). Unknown keys, a wrong version,
+/// malformed JSON, non-string fields and malformed digests are
+/// invalid_input; read errors propagate. The version text is not parsed
+/// here (the pipeline parses it per record).
+/// @param[in] fs Injected filesystem adapter; borrowed for the call.
+/// @param[in] path Index file path; borrowed for the call.
+/// @return Result<std::vector<RegistryIndexRecord>> The validated
+///         records in file order, or the documented diagnostics.
+/// @throws std::bad_alloc, std::length_error While building the result.
+Result<std::vector<RegistryIndexRecord>> load_registry_index(
+    const cap::core::IFileSystem &fs, const std::string &path);
 
 namespace detail {
 
@@ -294,6 +316,124 @@ Result<DependencyAcquisitionPlan> plan_dependency_pipeline(
   }
 
   return plan;
+}
+
+Result<std::vector<RegistryIndexRecord>> load_registry_index(
+    const cap::core::IFileSystem &fs, const std::string &path) {
+  auto text = fs.read(path);
+  if (!text)
+    return std::unexpected<Diagnostic>(text.error());
+
+  boost::json::value root;
+  try {
+    root = boost::json::parse(
+        std::string_view(reinterpret_cast<const char *>(text->data()),
+                         text->size()));
+  } catch (const boost::system::error_code &) {
+    return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+        ErrorCode::invalid_input,
+        "registry index is not valid JSON",
+        "fix the registry index file (frozen v1 JSON format)");
+  }
+  if (!root.is_object())
+    return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+        ErrorCode::invalid_input, "registry index root must be an object",
+        "fix the registry index file (frozen v1 JSON format)");
+
+  // Exactly the two frozen top-level keys.
+  const boost::json::value *version_field = nullptr;
+  const boost::json::value *records_field = nullptr;
+  for (auto &&[key, value] : root.as_object()) {
+    if (key == "index-version")
+      version_field = &value;
+    else if (key == "records")
+      records_field = &value;
+    else
+      return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+          ErrorCode::invalid_input,
+          "unknown registry index key: " + std::string(key),
+          "the frozen v1 index declares index-version and records");
+  }
+  if (version_field == nullptr || records_field == nullptr)
+    return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+        ErrorCode::invalid_input,
+        "registry index must declare index-version and records",
+        "fix the registry index file (frozen v1 JSON format)");
+  if (!version_field->is_int64() || version_field->as_int64() != 1)
+    return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+        ErrorCode::invalid_input, "unsupported registry index version",
+        "the frozen v1 index declares index-version = 1");
+  if (!records_field->is_array())
+    return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+        ErrorCode::invalid_input, "registry index records must be an array",
+        "fix the registry index records array");
+
+  std::vector<RegistryIndexRecord> records;
+  for (const auto &entry : records_field->as_array()) {
+    if (!entry.is_object())
+      return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+          ErrorCode::invalid_input,
+          "registry index record must be an object",
+          "each record declares name, version, digest and base_url");
+    std::optional<std::string> name, version, digest, base_url;
+    for (auto &&[key, value] : entry.as_object()) {
+      if (!value.is_string())
+        return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+            ErrorCode::invalid_input,
+            "registry index record field must be a string: " +
+                std::string(key),
+            "each record field is a string");
+      const std::string field(value.as_string());
+      if (key == "name")
+        name = field;
+      else if (key == "version")
+        version = field;
+      else if (key == "digest")
+        digest = field;
+      else if (key == "base_url")
+        base_url = field;
+      else
+        return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+            ErrorCode::invalid_input,
+            "unknown registry index record key: " + std::string(key),
+            "each record declares name, version, digest and base_url");
+    }
+    if (!name || !version || !digest || !base_url)
+      return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+          ErrorCode::invalid_input,
+          "registry index record must declare name, version, digest and "
+          "base_url",
+          "fix the registry index record");
+    // The digest: exactly 64 lowercase hex digits.
+    cap::core::Digest parsed;
+    if (digest->size() != 2 * cap::core::Digest::size)
+      return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+          ErrorCode::invalid_input,
+          "registry index digest must be 64 hex digits",
+          "declare the full lowercase SHA-256 hex digest");
+    for (std::size_t i = 0; i < digest->size(); ++i) {
+      const char c = (*digest)[i];
+      unsigned digit;
+      if (c >= '0' && c <= '9')
+        digit = static_cast<unsigned>(c - '0');
+      else if (c >= 'a' && c <= 'f')
+        digit = static_cast<unsigned>(c - 'a') + 10u;
+      else
+        return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
+            ErrorCode::invalid_input,
+            "registry index digest must be lowercase hex",
+            "declare the full lowercase SHA-256 hex digest");
+      if (i % 2 == 0)
+        parsed.bytes[i / 2] =
+            static_cast<std::uint8_t>(digit << 4);
+      else
+        parsed.bytes[i / 2] |= static_cast<std::uint8_t>(digit);
+    }
+    records.push_back(RegistryIndexRecord{std::move(*name),
+                                          std::move(*version), parsed,
+                                          std::move(*base_url)});
+  }
+  return records;
 }
 
 } // namespace cap::cli

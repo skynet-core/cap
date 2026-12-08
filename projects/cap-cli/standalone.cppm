@@ -1,5 +1,6 @@
 module;
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <expected>
@@ -12,6 +13,7 @@ module;
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -19,8 +21,11 @@ export module cap.cli.standalone;
 import cap.core.diagnostic;
 import cap.core.filesystem;
 import cap.core.process;
+import cap.core.stop_token;
 import cap.manifest;
 import cap.manifest.sources;
+import cap.sources;
+import cap.sources.coordinator;
 import cap.workspace;
 import cap.workspace.dependencies;
 import cap.toolchain.host;
@@ -29,6 +34,7 @@ import cap.build.modules;
 import cap.build.native_binary;
 import cap.compdb;
 import cap.cli.build_options;
+import cap.cli.pipeline;
 import cap.cli.workspace_targets;
 
 export namespace cap::cli {
@@ -626,6 +632,137 @@ prepare_outputs(const BuildOptions &options_value,
   return ExecutionPlan{std::move(prepared), invocation, std::move(artifacts),
                        std::move(*host)};
 }
+
+/// Stages the workspace dependency pipeline (CONTRACTS.md "Standalone
+/// refinement"): plans every declaring member through
+/// cap.cli.pipeline, fetches the accumulated requests over the
+/// CAS-backed coordinator (store root <workspace root>/.cap/store) and
+/// writes the rendered lock atomically. Runs before any build work.
+/// @param[in] context_value const BuildContext& — Resolved workspace.
+/// @param[in] options const BuildOptions& — Parsed build options.
+/// @param[in,out] filesystem core::IFileSystem& — Process filesystem.
+/// @param[in] runner const core::IAsyncProcessRunner& — Process adapter
+///        for the fetchers.
+/// @return core::Result<void> — Success or the pipeline/fetch/store
+///         diagnostic verbatim.
+/// @throws std::bad_alloc If result storage fails.
+/// @throws std::length_error If owned storage exceeds its maximum size.
+/// @throws std::filesystem::filesystem_error If store creation fails.
+core::Result<void> stage_dependencies(const BuildContext &context_value,
+                                      const BuildOptions &options,
+                                      core::IFileSystem &filesystem,
+                                      const core::IAsyncProcessRunner &runner) {
+  // Survey the declared kinds to gate the optional flags.
+  bool needs_git = false, needs_index = false, needs_curl = false;
+  for (const auto &member : context_value.loaded.members)
+    for (const auto &dep : member.manifest.dependencies) {
+      if (dep.kind == cap::manifest::DependencyKind::Git)
+        needs_git = true;
+      else if (dep.kind == cap::manifest::DependencyKind::Registry) {
+        needs_index = true;
+        needs_curl = true;
+      }
+    }
+  if (needs_index && !options.registry_index)
+    return std::unexpected(
+        invalid("--registry-index is required for registry dependencies"));
+  if (needs_git && !options.git)
+    return std::unexpected(invalid("--git is required for git dependencies"));
+  if (needs_curl && !options.curl)
+    return std::unexpected(
+        invalid("--curl is required for registry dependencies"));
+
+  std::vector<cap::cli::RegistryIndexRecord> index;
+  if (needs_index) {
+    auto loaded =
+        cap::cli::load_registry_index(filesystem, *options.registry_index);
+    if (!loaded)
+      return std::unexpected(loaded.error());
+    index = std::move(*loaded);
+  }
+
+  // Plan every declaring member (the projection is workspace-wide and
+  // identical; the drift check runs with each plan).
+  std::vector<cap::sources::FetchRequest> requests;
+  std::string lock_toml;
+  bool planned = false;
+  for (const auto &member : context_value.loaded.members) {
+    if (member.manifest.dependencies.empty())
+      continue;
+    auto plan = cap::cli::plan_dependency_pipeline(
+        context_value.loaded, member.root, member.manifest.dependencies,
+        index, filesystem);
+    if (!plan)
+      return std::unexpected(plan.error());
+    for (auto &request : plan->requests)
+      requests.push_back(std::move(request));
+    lock_toml = std::move(plan->lock_toml);
+    planned = true;
+  }
+  if (!planned) {
+    // No declarations anywhere: still project + drift-check (the empty
+    // mapping never uses the consumer root).
+    if (context_value.loaded.members.empty())
+      return {};
+    auto plan = cap::cli::plan_dependency_pipeline(
+        context_value.loaded, context_value.loaded.members.front().root, {},
+        index, filesystem);
+    if (!plan)
+      return std::unexpected(plan.error());
+    lock_toml = std::move(plan->lock_toml);
+  }
+
+  // Fetch the accumulated requests (CAS-cached registry artifacts).
+  if (!requests.empty()) {
+    cap::sources::PathSourceFetcher path_fetcher(filesystem,
+                                                 context_value.loaded.root);
+    std::optional<cap::sources::GitSourceFetcher> git_fetcher;
+    std::optional<cap::sources::RegistrySourceFetcher> registry_fetcher;
+    if (needs_git)
+      git_fetcher.emplace(runner, filesystem, *options.git);
+    if (needs_curl)
+      registry_fetcher.emplace(runner, filesystem, *options.curl);
+    const cap::sources::FetchDispatch dispatch{
+        &path_fetcher,
+        git_fetcher ? &*git_fetcher : nullptr,
+        registry_fetcher ? &*registry_fetcher : nullptr};
+
+    const std::string store_dir =
+        context_value.loaded.root + "/.cap/store";
+    std::filesystem::create_directories(store_dir);
+    auto canonical_store = filesystem.canonicalize(store_dir);
+    if (!canonical_store)
+      return std::unexpected(canonical_store.error());
+
+    // Drive the awaitable to completion — the documented non-coroutine
+    // poll (CONTRACTS.md frozen G2 slice); the fetchers' internal
+    // process timeouts bound the wait, with a generous CLI backstop.
+    cap::core::StopToken stop;
+    auto awaitable = cap::sources::fetch_cached(*canonical_store, requests,
+                                                dispatch, filesystem, stop);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::minutes(10);
+    while (!awaitable.await_ready()) {
+      if (std::chrono::steady_clock::now() > deadline)
+        return std::unexpected(invalid("dependency fetch timed out"));
+      std::this_thread::yield();
+    }
+    auto fetched = awaitable.await_resume();
+    if (!fetched)
+      return std::unexpected(fetched.error());
+  }
+
+  // Write the rendered lock atomically (idempotent when the drift
+  // check passed).
+  const auto *lock_bytes =
+      reinterpret_cast<const std::byte *>(lock_toml.data());
+  auto written = filesystem.write_atomic(
+      context_value.loaded.root + "/cap.lock",
+      std::span<const std::byte>(lock_bytes, lock_toml.size()));
+  if (!written)
+    return std::unexpected(written.error());
+  return {};
+}
 } // namespace
 
 core::Result<StandaloneOutput>
@@ -641,6 +778,14 @@ run_standalone(std::span<const std::string_view> args) {
     auto context = resolve_context(*options, filesystem);
     if (!context)
       return std::unexpected(context.error());
+    if (context->is_workspace) {
+      // The dependency pipeline stage (CONTRACTS.md "Standalone
+      // refinement"): plan, fetch and lock before any build work.
+      auto staged =
+          stage_dependencies(*context, *options, filesystem, runner);
+      if (!staged)
+        return std::unexpected(staged.error());
+    }
     auto inputs = prepare_inputs(*context, filesystem);
     if (!inputs)
       return std::unexpected(inputs.error());

@@ -18,6 +18,13 @@ export namespace cap::cli {
 struct BuildOptions {
   std::string cc, cxx, ar;
   std::optional<std::string> manifest_path, build_root, package, bin;
+  /// Optional absolute git/curl executable paths (required only when the
+  /// build has git/registry dependency requests — CONTRACTS.md
+  /// "Standalone refinement").
+  std::optional<std::string> git, curl;
+  /// Optional registry index file path (required only for Registry-kind
+  /// declarations).
+  std::optional<std::string> registry_index;
   bool workspace = false, lib = false, help = false;
 };
 struct TargetId {
@@ -54,6 +61,8 @@ std::string_view build_help() {
          "[--build-root PATH] [--package NAME] "
          "[--bin NAME | --lib] [--workspace]\n"
          "Workspace builds include required local static libraries.\n"
+         "Dependency builds add: [--git PATH --curl PATH "
+         "--registry-index PATH]\n"
          "--help\n";
 }
 
@@ -89,6 +98,12 @@ parse_build_options(std::span<const std::string_view> args) {
       value = &out.package;
     else if (flag == "--bin")
       value = &out.bin;
+    else if (flag == "--git")
+      value = &out.git;
+    else if (flag == "--curl")
+      value = &out.curl;
+    else if (flag == "--registry-index")
+      value = &out.registry_index;
     else
       return std::unexpected(invalid("unknown flag: " + std::string(flag)));
     if ((tool && !tool->empty()) || (value && value->has_value()))
@@ -105,6 +120,11 @@ parse_build_options(std::span<const std::string_view> args) {
       *tool = args[i];
     } else {
       *value = std::string(args[i]);
+      // git/curl are tool paths: absolute like --cc/--cxx/--ar.
+      if ((flag == "--git" || flag == "--curl") &&
+          !std::filesystem::path(args[i]).is_absolute())
+        return std::unexpected(
+            invalid("tool path must be absolute: " + std::string(flag)));
     }
   }
   if (out.cc.empty() || out.cxx.empty() || out.ar.empty())

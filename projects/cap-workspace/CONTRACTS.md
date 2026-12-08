@@ -67,3 +67,21 @@ Every public API has documented pre/postconditions, unit and integration tests, 
 
 ## Exhaustive planned type inventory
 See [API.md](API.md). Every type there requires a public contract and verification before merge.
+
+## Refinement — external dependencies are not workspace edges (2026-12-08, G3)
+
+`resolve_dependencies` recognizes the frozen manifest dependency kinds
+(cap-manifest CONTRACTS.md): Git- and Registry-kind declarations are
+external and never become workspace edges (the dependency pipeline
+acquires them); a Path declaration whose canonical in-workspace target
+is not a member root is an external path dependency and is skipped the
+same way. Member path dependencies keep every existing rule: empty
+path is invalid_input, canonicalization errors propagate, escapes from
+the workspace root are invalid_input, a member target whose package
+name mismatches the declaration is invalid_input, and duplicate edges /
+cycles are rejected. A mistyped member declaration pointing at a real
+non-member directory therefore becomes an external fetch and fails
+closed downstream (fetch verification or the build plan), never
+silently succeeding. This replaces the former blanket "not a member"
+rejection for in-workspace non-member paths; no frozen golden fixture
+changes (the compdb fixture's only declaration is a member edge).

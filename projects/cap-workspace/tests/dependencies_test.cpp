@@ -154,10 +154,34 @@ int main(int argc, char **argv) {
   assert(!resolve(changed, {changed.members[0]}));
   fs::create_directories(root / "nonmember");
   changed.members[0].manifest.dependencies[0].path = "../nonmember";
-  assert(!resolve(changed, {changed.members[0]}));
+  // An existing non-member directory is an external path dependency:
+  // skipped as a workspace edge (CONTRACTS.md refinement — the
+  // pipeline fetches it; a missing manifest fails closed there). Only
+  // the remaining member edge (a, index 1) survives.
+  {
+    auto external = resolve(changed, {changed.members[0]});
+    assert(external);
+    if (!external) {
+      std::fprintf(stderr, "external path dependency was rejected: %s\n",
+                   external.error().message.c_str());
+      std::abort();
+    }
+    assert(external->edges[0] == std::vector<std::size_t>({1}));
+  }
   fs::create_directory_symlink(root / "nonmember", root / "alias");
   changed.members[0].manifest.dependencies[0].path = "../alias";
-  assert(!resolve(changed, {changed.members[0]}));
+  {
+    // The symlink canonicalizes to the same non-member directory:
+    // skipped the same way.
+    auto aliased = resolve(changed, {changed.members[0]});
+    assert(aliased);
+    if (!aliased) {
+      std::fprintf(stderr, "aliased external path was rejected: %s\n",
+                   aliased.error().message.c_str());
+      std::abort();
+    }
+    assert(aliased->edges[0] == std::vector<std::size_t>({1}));
+  }
   fs::create_directory_symlink(root.parent_path(), root / "outside");
   changed.members[0].manifest.dependencies[0].path = "../outside";
   assert(!resolve(changed, {changed.members[0]}));

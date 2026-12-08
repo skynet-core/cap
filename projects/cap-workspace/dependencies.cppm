@@ -11,6 +11,7 @@ module;
 export module cap.workspace.dependencies;
 import cap.core.diagnostic;
 import cap.core.filesystem;
+import cap.manifest;
 import cap.workspace;
 
 export namespace cap::workspace {
@@ -97,6 +98,11 @@ resolve_dependencies(const Workspace &workspace,
   for (std::size_t i = 0; i < members.size(); ++i) {
     const auto &member = members[i];
     for (const auto &dep : member.manifest.dependencies) {
+      // External declarations (git/registry kinds) are never workspace
+      // edges — the dependency pipeline acquires them (CONTRACTS.md
+      // "external dependencies are not workspace edges").
+      if (dep.kind != cap::manifest::DependencyKind::Path)
+        continue;
       std::filesystem::path relative(dep.path);
       if (dep.path.empty() || dep.path.find('\0') != std::string::npos ||
           relative.is_absolute())
@@ -115,8 +121,9 @@ resolve_dependencies(const Workspace &workspace,
           /// @return bool — True when its root equals the canonical target.
           [&](const auto &m) { return m.root == *target; });
       if (found == members.end())
-        return std::unexpected(
-            invalid("dependency is not a member: " + dep.path));
+        // External path dependency (in-workspace, non-member): the
+        // pipeline fetches and verifies it.
+        continue;
       auto index = static_cast<std::size_t>(found - members.begin());
       if (found->manifest.package->name != dep.name)
         return std::unexpected(

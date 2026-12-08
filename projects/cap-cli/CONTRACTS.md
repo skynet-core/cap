@@ -185,3 +185,43 @@ session/awaitable machinery):
 - Interim: the `cap build` command boundary wiring (invoking the stage
   from the CLI flow) is the follow-up slice; this slice provides the
   stage plus fixture tests and changes no command behavior.
+
+## Standalone refinement — pipeline stage in the build flow (2026-12-08, G3, Fixture 1)
+
+`run_standalone` (workspace mode) invokes the dependency pipeline before
+any build work, wiring the Fixture 1 observables (resolve → fetch with
+digest verification → lockfile → build). Frozen before implementation:
+
+- New optional flags (same value-flag rules as the existing ones):
+  `--git <absolute path>`, `--curl <absolute path>` (tool paths,
+  absolute like --cc/--cxx/--ar) and `--registry-index <path>`. They
+  are required only when the build needs them: a git request without
+  `--git`, a registry request without `--curl`, or any Registry-kind
+  declaration without `--registry-index` is invalid_input naming the
+  flag. No filesystem/network tool discovery (the house rule: trusted
+  absolute paths from the caller).
+- Registry index format (frozen v1, JSON — boost.json is linked):
+  `{"index-version": 1, "records": [{"name": <string>, "version":
+  <version text>, "digest": <64 lowercase hex>, "base_url": <string>}]}`.
+  `load_registry_index(fs, path)` (cap.cli.pipeline) parses it strictly:
+  unknown top-level or record keys, a wrong index-version, malformed
+  JSON, non-string fields, a digest that is not 64 lowercase hex digits
+  and read errors are invalid_input (the read diagnostic propagates for
+  filesystem failures). The version text is not parsed here (the
+  pipeline parses it per record).
+- Stage order (workspace mode, before prepare_inputs): for every loaded
+  member that declares dependencies, `plan_dependency_pipeline` runs
+  (mapping/resolve/digest/lock/drift — diagnostics verbatim); the
+  requests accumulate; one `fetch_cached` runs over them with the
+  store root `<workspace root>/.cap/store` (created, then canonical;
+  the CAS validates it); the rendered lock is written atomically to
+  `<workspace root>/cap.lock` (idempotent when the drift check passed).
+  Members without declarations contribute nothing; a workspace without
+  external declarations pays only the (synchronous, local) projection +
+  drift check and rewrites an identical lock.
+- Fetchers are constructed lazily per kind present in the accumulated
+  requests (path fetcher: the loaded workspace root; git/curl fetchers:
+  the flag paths). The stop token is the process's (never stopped in
+  this slice).
+- Standalone (non-workspace) builds are unchanged (their dependency
+  declarations remain unsupported, as before).

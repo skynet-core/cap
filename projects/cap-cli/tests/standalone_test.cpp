@@ -377,6 +377,10 @@ int main(int argc, char **argv) {
         "[dependencies]\nmiddle = { path = \"../middle\" }\n"
         "duplicate = { path = \"../duplicate\" }\n"
         "[[bin]]\nname = \"app\"\nentry = \"source space/app.cpp\"\n");
+  // The manifest edit invalidates the lock committed by the transitive
+  // build (the drift rule); this case targets the duplicate-module
+  // provider detection, so start from no committed lock.
+  fs::remove(workspace / "cap.lock");
   std::set<fs::path> before_duplicate;
   for (const auto &entry : fs::directory_iterator(build))
     before_duplicate.insert(entry.path());
