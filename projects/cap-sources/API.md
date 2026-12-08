@@ -2,12 +2,22 @@
 
 **Purpose:** Registry/Git/path/workspace source acquisition.
 
-**Status:** proposed interfaces. No signatures below should be considered an implemented or ABI-stable API.
+**Status:** proposed interfaces, except the frozen G2 slice below (see
+CONTRACTS.md "Frozen G2 slice"). No signatures below should be considered an
+implemented or ABI-stable API.
 
 ## Component and class inventory
 
 | Type | Kind | Planned methods / fields |
 |---|---|---|
+| `SourcePinKind` | enum (frozen G2) | `Path, Git, Registry` — workspace members live in-tree and are not fetched |
+| `SourcePin` | value (frozen G2) | `kind, path, git_url, git_rev, registry, version` |
+| `FetchRequest` | value (frozen G2) | `name, pin` |
+| `FetchResult` | value (frozen G2) | `manifest_digest` — SHA-256 of the exact member manifest bytes (ADR-0020 checksum input) |
+| `FetchAwaitable` | awaitable (frozen G2) | `await_ready(), await_suspend(), await_resume()` — single-use; polls without a coroutine frame; owner-destroy quiescence owned by the G3 executor |
+| `ISourceFetcher` | interface (frozen G2) | `fetch_async(request, stop) -> FetchAwaitable` — awaitable-first per ADR-0027 |
+| `PathSourceFetcher` | adapter (frozen G2) | containment-validated path fetch, eager completion; Git/Registry pins unsupported in this slice |
+| `tree_digest` | function (frozen G2) | canonical tree digest v1 (length-framed sorted records, SHA-256); alias/dangling/non-regular entries fail closed |
 | `IPackageSource` | interface | `resolve(request), fetch(identity)->SourceTree` |
 | `RegistrySource` | adapter | `metadata(), download_verified()` |
 | `GitSource` | adapter | `resolve_ref(), fetch_commit()` |

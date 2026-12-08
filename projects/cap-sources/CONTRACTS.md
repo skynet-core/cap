@@ -32,8 +32,29 @@ implementation:
 
 - `ISourceFetcher` (injected interface): fetches one resolved dependency
   into the content-addressed local store (the G3 cache integration point)
-  and returns the verified digest. No hidden globals; adapters are
+  and returns the verified digest. Refined 2026-12-08 before the git
+  slice: the interface exposes `fetch_async(request, stop)` returning a
+  coroutine awaitable yielding `Result<FetchResult>` (ADR-0027 async I/O
+  boundary); the path implementation completes eagerly (bounded local
+  file I/O), process-based implementations suspend on the process
+  waiter. Callers that are not coroutines may poll `await_ready()` and
+  take the result with `await_resume()`; the awaitable owner must not
+  destroy the operation while an underlying detached waiter might still
+  be unwinding — the G3 executor owns that quiescence, and G2 tests
+  retain awaitables until exit. No hidden globals; adapters are
   constructed per runner instance and injected (DIP).
+- Tree digest v1 (`tree_digest`): canonical content digest of a
+  directory tree — the bytes are the concatenation, over all regular
+  files in unsigned bytewise lexicographic order of workspace-relative
+  path, of an 8-byte little-endian path-length, the UTF-8 path bytes,
+  an 8-byte little-endian content-length and the content bytes; the
+  digest is SHA-256 of that buffer. Empty directories contribute
+  nothing; an empty tree digests as SHA-256 of the empty buffer. The
+  whole-tree buffer is a G2 simplification (fixture-scale trees); a
+  streaming revision arrives with the G3 store. Directory traversal
+  reads through the injected filesystem; non-regular entries fail with
+  the filesystem diagnostic (fail closed). Callers guarantee the root's
+  containment; nested alias audits are the G3 projector's job.
 - Path source: canonicalize the declared workspace-relative path, reject
   any escape from the workspace root (containment per the ADR-0020 suffix
   grammar), and hash the exact member manifest and tree bytes per the
