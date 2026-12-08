@@ -504,7 +504,11 @@ test-build: test-modules
 	$(call cap_test_build,projects/cap-build/tests/native_workspace_modules_gcc_smoke_test.cpp,native_workspace_modules_gcc_smoke_test); \
 	scratch=$$(mktemp -u "$$s/wsms.XXXXXXXX"); \
 	'$(TEST_BIN)/native_workspace_modules_gcc_smoke_test' '$(CC)' '$(CXX)' '$(AR_TOOL)' '$(CLANGD)' '$(WS_FIXTURE)' "$$scratch"; \
-	printf 'PASS cap-build: native_workspace_modules_gcc_smoke_test\n'
+	printf 'PASS cap-build: native_workspace_modules_gcc_smoke_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/scheduled_native_test.cpp,scheduled_native_test); \
+	sched=$$(mktemp -d "$$s/sched.XXXXXXXX"); \
+	'$(TEST_BIN)/scheduled_native_test' '$(CXX)' '$(AR_TOOL)' "$$sched"; \
+	printf 'PASS cap-build: scheduled_native_test\n'
 
 test-cli: test-modules
 	@set -eu; \

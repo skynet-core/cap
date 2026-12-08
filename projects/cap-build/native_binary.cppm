@@ -3,6 +3,7 @@ module;
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <map>
@@ -11,15 +12,19 @@ module;
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 export module cap.build.native_binary;
 
 import cap.build.actions;
 import cap.build.modules;
+import cap.build.plan;
+import cap.build.scheduler;
 import cap.core.diagnostic;
 import cap.core.filesystem;
 import cap.core.process;
+import cap.core.stop_token;
 
 export namespace cap::build {
 
@@ -87,9 +92,22 @@ struct NativeArchiveResult {
 };
 
 /// Builds, links and verifies one binary without executing it.
+/// Target-local admission capacities for scheduled native execution
+/// (CONTRACTS.md "Frozen G3 slice — scheduled native execution"): a
+/// null schedule keeps the serial path; a supplied schedule runs the
+/// target's compile actions + terminal through the ADR-0027 resource
+/// scheduler.
+struct NativeSchedule {
+  /// ScheduleLimits — Positive target-local admission capacities.
+  ScheduleLimits limits{};
+};
+
 /// Requires an exclusive private cwd, absolute trusted driver and compatible,
 /// noncolliding compile inputs. Scans module units, compiles serially, links,
 /// and metadata-checks each output; does not read or execute the binary.
+/// @param[in] schedule const NativeSchedule* — Optional borrowed target
+///            policy; null runs serially, non-null schedules the target's
+///            compiles + link under the admission limits.
 /// @param[in] request const NativeBinaryRequest& — Required fields and path
 ///            constraints are documented above.
 /// @param[in] process_runner const cap::core::IProcessRunner& — Injected
@@ -109,13 +127,17 @@ cap::core::Result<NativeBinaryResult> run_native_binary(
     const NativeBinaryRequest &request,
     const cap::core::IProcessRunner &process_runner,
     const cap::core::IFileSystem &filesystem,
-    const std::function<cap::core::Status(const std::string &)> &check_output);
+    const std::function<cap::core::Status(const std::string &)> &check_output,
+    const NativeSchedule *schedule = nullptr);
 
 /// Builds and verifies one static archive without reading or executing it.
 /// Requires an exclusive private cwd, absolute trusted archiver and
 /// compatible, noncolliding compile inputs. Scans module units, compiles
 /// serially, archives, and metadata-checks each output; does not read or
 /// execute the archive.
+/// @param[in] schedule const NativeSchedule* — Optional borrowed target
+///            policy; null runs serially, non-null schedules the target's
+///            compiles + archive under the admission limits.
 /// @param[in] request const NativeArchiveRequest& — Required fields and path
 ///            constraints are documented above.
 /// @param[in] process_runner const cap::core::IProcessRunner& — Injected
@@ -135,7 +157,8 @@ cap::core::Result<NativeArchiveResult> run_native_archive(
     const NativeArchiveRequest &request,
     const cap::core::IProcessRunner &process_runner,
     const cap::core::IFileSystem &filesystem,
-    const std::function<cap::core::Status(const std::string &)> &check_output);
+    const std::function<cap::core::Status(const std::string &)> &check_output,
+    const NativeSchedule *schedule = nullptr);
 } // namespace cap::build
 
 namespace cap::build {
@@ -219,6 +242,122 @@ auto run_action(const Action &action, const cap::core::IProcessRunner &runner)
     return std::unexpected(std::move(d));
   }
   return result;
+}
+
+/// Conservative scheduled per-action memory admission hint (the M2
+/// constant; CONTRACTS.md scheduled native execution).
+constexpr std::uint64_t scheduled_memory_bytes = 512ULL * 1024 * 1024;
+
+/// Forward declaration (defined below; the scheduled executor adapts it).
+auto verify_compile_outputs(
+    const Action &action,
+    const std::function<cap::core::Status(const std::string &)> &check_output)
+    -> cap::core::Status;
+
+/// Adapts immutable native actions to the concurrent scheduler: direct
+/// process execution (run_action) then declared-output verification
+/// (verify_compile_outputs) — the M2 adapter semantics.
+class NativeActionExecutor final : public IActionExecutor {
+public:
+  /// Borrows the concurrently callable process runner and verifier.
+  /// @param[in] runner const cap::core::IProcessRunner& — Direct runner.
+  /// @param[in] check const std::function<cap::core::Status(const
+  /// std::string&)>& — Output verifier.
+  /// @return No value; stores borrowed references for the synchronous call.
+  /// @note Does not throw.
+  NativeActionExecutor(
+      const cap::core::IProcessRunner &runner,
+      const std::function<cap::core::Status(const std::string &)> &check)
+      : runner_(runner), check_(check) {}
+
+  /// Executes an action and verifies all declared outputs before
+  /// releasing it.
+  /// @param[in] action const Action& — Immutable planned action.
+  /// @param[in] stop const cap::core::StopToken& — Borrowed cooperative
+  ///        stop; synchronous runs carry no cancellation plumbing yet
+  ///        (CONTRACTS.md scheduled native execution — deferred to the
+  ///        Fixture 7 slice).
+  /// @return cap::core::Status — Success or process/output diagnostic.
+  /// @throws Any exception from the runner or verifier.
+  cap::core::Status execute(const Action &action,
+                            const cap::core::StopToken &stop) const override {
+    (void)stop;
+    auto result = run_action(action, runner_);
+    if (!result)
+      return std::unexpected(result.error());
+    return verify_compile_outputs(action, check_);
+  }
+
+private:
+  /// const cap::core::IProcessRunner& — Borrowed runner.
+  const cap::core::IProcessRunner &runner_;
+  /// const std::function<cap::core::Status(const std::string&)>& — Borrowed
+  /// verifier.
+  const std::function<cap::core::Status(const std::string &)> &check_;
+};
+
+/// Derives compile-to-compile scheduling edges from the scanned module
+/// metadata: a consumer whose required_modules intersect a producer's
+/// provides depends on that producer (the producer's BMI exists before
+/// the consumer compiles). Unit i's action is ordered_actions[i] (units
+/// emit in order); actions beyond the unit count are non-module
+/// compiles without edges.
+/// @param[in] units const std::vector<ModuleUnit>& — Ordered scanned units.
+/// @param[in] actions const std::vector<Action>& — Ordered compile actions.
+/// @return std::vector<std::vector<std::size_t>> — Per-action predecessor
+///         indices (sorted, deduplicated).
+/// @throws std::bad_alloc If predecessor storage cannot allocate.
+/// @throws std::length_error If predecessor storage exceeds its limit.
+auto compile_predecessors(
+    const std::vector<ModuleUnit> &units,
+    const std::vector<Action> &actions)
+    -> std::vector<std::vector<std::size_t>> {
+  std::vector<std::vector<std::size_t>> predecessors(actions.size());
+  const std::size_t unit_count = std::min(units.size(), actions.size());
+  for (std::size_t i = 0; i < unit_count; ++i) {
+    std::set<std::size_t> edges;
+    for (std::size_t j = 0; j < unit_count; ++j) {
+      if (j == i)
+        continue;
+      for (const auto &required : units[i].required_modules)
+        if (std::find(units[j].provides.begin(), units[j].provides.end(),
+                      required) != units[j].provides.end()) {
+          edges.insert(j);
+          break;
+        }
+    }
+    predecessors[i].assign(edges.begin(), edges.end());
+  }
+  return predecessors;
+}
+
+/// Freezes the target's action graph: module-order compiles plus the
+/// terminal with every compile as predecessor (the M2 shape; scheduled
+/// resource hints).
+/// @param[in] actions std::vector<Action> — Ordered compile actions
+///        (moved into the plan).
+/// @param[in] terminal Action — Planned archive/link action (moved).
+/// @param[in] predecessors std::vector<std::vector<std::size_t>> —
+///        Per-compile predecessor indices (moved).
+/// @return cap::core::Result<BuildPlan> — Immutable action graph, or
+///         invalid_input for invalid identities, edges or order.
+/// @throws std::bad_alloc If plan storage allocation fails.
+/// @throws std::length_error If plan storage exceeds its maximum size.
+auto freeze_native_plan(std::vector<Action> actions, Action terminal,
+                        std::vector<std::vector<std::size_t>> predecessors)
+    -> cap::core::Result<BuildPlan> {
+  std::vector<PlanNode> nodes;
+  nodes.reserve(actions.size() + 1);
+  for (std::size_t i = 0; i < actions.size(); ++i)
+    nodes.push_back({std::move(actions[i]), std::move(predecessors[i]),
+                     {1, scheduled_memory_bytes}});
+  std::vector<std::size_t> terminal_predecessors;
+  terminal_predecessors.reserve(nodes.size());
+  for (std::size_t i = 0; i < nodes.size(); ++i)
+    terminal_predecessors.push_back(i);
+  nodes.push_back({std::move(terminal), std::move(terminal_predecessors),
+                   {1, scheduled_memory_bytes}});
+  return BuildPlan::create(std::move(nodes));
 }
 
 /// Validates external BMI bindings before any compiler subprocess is started.
@@ -505,7 +644,8 @@ auto run_native(
     const std::optional<ModuleMap> &workspace_modules,
     const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
-    const std::function<cap::core::Status(const std::string &)> &check_output)
+    const std::function<cap::core::Status(const std::string &)> &check_output,
+    const NativeSchedule *schedule = nullptr)
     -> cap::core::Result<NativeExecutionResult> {
   if (!valid_path(directory) || !valid_path(tool) || directory.back() == '/' ||
       !valid_path(output) || !child_of(directory, output) || compiles.empty() ||
@@ -689,6 +829,41 @@ auto run_native(
     if (!emitted.contains(object))
       ordered_actions.push_back(action);
 
+  if (schedule != nullptr) {
+    // Scheduled execution (CONTRACTS.md "Frozen G3 slice — scheduled
+    // native execution"): freeze the module-order graph and run it
+    // under the admission limits. The local never-stopped token keeps
+    // the synchronous path's cancellation plumbing deferred (the
+    // scheduler's own stop checks stay exercised through the ported
+    // scheduler test).
+    auto predecessors = compile_predecessors(*ordered, ordered_actions);
+    auto plan =
+        freeze_native_plan(ordered_actions, terminal, predecessors);
+    if (!plan)
+      return std::unexpected(plan.error());
+    const cap::core::StopToken stop;
+    NativeActionExecutor executor(runner, check_output);
+    auto report = execute_plan(*plan, schedule->limits, executor, stop);
+    if (!report)
+      return std::unexpected(report.error());
+    for (const auto &item : report->actions)
+      if (item.state == ScheduledActionState::failed && item.diagnostic)
+        return std::unexpected(*item.diagnostic);
+    for (const auto &item : report->actions)
+      if (item.state != ScheduledActionState::succeeded)
+        return std::unexpected(item.diagnostic
+                                   ? *item.diagnostic
+                                   : failure(ErrorCode::cancellation,
+                                             "native execution cancelled"));
+    std::vector<Action> executed_compiles;
+    executed_compiles.reserve(plan->nodes().size() - 1);
+    for (const auto &node : plan->nodes())
+      if (node.action.kind == ActionKind::compile)
+        executed_compiles.push_back(node.action);
+    return NativeExecutionResult{std::move(executed_compiles),
+                                 std::move(provided_modules)};
+  }
+
   for (const auto &action : ordered_actions) {
     auto result = run_action(action, runner);
     if (!result)
@@ -710,10 +885,12 @@ auto run_native(
 cap::core::Result<NativeBinaryResult> run_native_binary(
     const NativeBinaryRequest &r, const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
-    const std::function<cap::core::Status(const std::string &)> &check_output) {
+    const std::function<cap::core::Status(const std::string &)> &check_output,
+    const NativeSchedule *schedule) {
   auto execution = run_native(
       r.directory, r.link_driver, r.executable, r.compiles, false,
-      r.link_inputs, r.workspace_modules, runner, filesystem, check_output);
+      r.link_inputs, r.workspace_modules, runner, filesystem, check_output,
+      schedule);
   if (!execution)
     return std::unexpected(execution.error());
   return NativeBinaryResult{r.executable,
@@ -723,10 +900,12 @@ cap::core::Result<NativeBinaryResult> run_native_binary(
 cap::core::Result<NativeArchiveResult> run_native_archive(
     const NativeArchiveRequest &r, const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
-    const std::function<cap::core::Status(const std::string &)> &check_output) {
+    const std::function<cap::core::Status(const std::string &)> &check_output,
+    const NativeSchedule *schedule) {
   auto execution =
       run_native(r.directory, r.archiver, r.archive, r.compiles, true, {},
-                 r.workspace_modules, runner, filesystem, check_output);
+                 r.workspace_modules, runner, filesystem, check_output,
+                 schedule);
   if (!execution)
     return std::unexpected(execution.error());
   return NativeArchiveResult{r.archive, std::move(execution->compile_actions),

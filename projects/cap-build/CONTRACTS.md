@@ -331,3 +331,41 @@ ADR-0027 and is re-expressed over std::atomics.
   tests): empty plan, serial chains, capacity budgets (cpu/memory/
   per-kind), peaks, failure halt, cancellation, exception rethrow,
   diamond and dependent-order behavior.
+
+## Frozen G3 slice — scheduled native execution (2026-12-08)
+
+Ported 2026-12-08 from the M2 reference (the schedule wiring of
+`amp.build.native_binary` on `work/stage2-sdk-review-candidate`) into
+the current `cap.build.native_binary`, adapted to this tree's module
+handling (logical-name edges instead of M2's P1689 BMI-path mapping).
+Contract frozen before code:
+
+- `NativeSchedule{ScheduleLimits limits{}}` — target-local admission
+  capacities. `run_native_binary`/`run_native_archive` take an optional
+  borrowed `const NativeSchedule *schedule = nullptr`: null keeps the
+  serial path byte-for-byte (current behavior); non-null runs the
+  target's compile actions + terminal through
+  `cap.build.scheduler::execute_plan`.
+- Plan shape: one node per compile action in module order, plus the
+  terminal (archive/link) node with every compile as predecessor.
+  Compile-to-compile edges come from the scanned module metadata: a
+  consumer unit whose `required_modules` intersect a producer unit's
+  `provides` depends on that producer (the producer's BMI exists before
+  the consumer compiles). Resource hints: {cpu 1, 512 MiB} per action —
+  M2's conservative scheduled constant (the serial path keeps {1, 1}).
+- `NativeActionExecutor` (module-internal): `run_action` (direct-argv
+  process, 2-minute bound, exit/timeout diagnostics) then
+  `verify_compile_outputs` (every declared output checked) — the M2
+  adapter semantics.
+- Report handling (M2): a failed action returns its diagnostic
+  verbatim; any other non-succeeded state (cancelled/blocked) returns
+  the cancellation diagnostic; a stop requested during the run returns
+  cancellation. The executed compiles are collected in plan-node order
+  (the existing result contract).
+- Cancellation: the scheduled path runs under a local never-stopped
+  StopToken — cancellation plumbing through the CLI/build flow is
+  deferred to the Fixture 7 slice (G4), recorded with rationale.
+- Tests: a gated fake process runner proves two compiles enter
+  concurrently before release (the parallelism observable) and the
+  artifact correctness path; the real-toolchain smoke patterns stay
+  green through the unchanged serial default.
