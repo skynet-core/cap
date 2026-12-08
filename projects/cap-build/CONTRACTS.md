@@ -229,3 +229,27 @@ See [API.md](API.md). Every type there requires a public contract and verificati
 
 ## v1.4 normative additions
 Schedule with CPU/memory admission, resource classes, bounded fairness, cancellation of child process trees and no partial output publication (`../../docs/SCHEDULER.md`). Strict/audit/off isolation must be explicit; strict mode fails if unsupported, audit/off must not claim hermeticity (`../../docs/BUILD-ISOLATION.md`). Emit stable action lifecycle events and cache-miss explanations (`../../docs/BUILD-OBSERVABILITY.md`). Include tests for memory starvation, generator races, process cancellation and undeclared reads.
+
+## Frozen G3 slice — GCC depfile decoding (2026-12-08)
+
+Ported 2026-12-08 from the M2 reference (`amp.build.depfile` on
+`work/stage2-sdk-review-candidate`) into `cap.build.depfile`
+(depfile.cppm), re-verified against the M2 contract and adapted to this
+tree (behavior unchanged). Pure synchronous function — no IO, no
+process, no synchronization primitives (ADR-0027 trivially satisfied):
+
+- `parse_gcc_depfile(report, expected_object)` decodes one pinned GCC
+  16 dependency rule: an exact absolute target spelling followed by its
+  ordered prerequisites; LF-terminated report; backslash-continuation
+  lines; GCC token escaping (`$$` -> `$`, backslash runs per the GCC
+  encoding, `#` outside strings); control bytes rejected. Malformed,
+  unsupported, mismatched-target or multi-rule input is invalid_input.
+  The decoded list does not retain either borrowed view and — because
+  the GCC encoding is not injective — does not by itself establish
+  cache safety (the caller pairs it with the action fingerprint).
+- Test: the M2 inline escape/negative suite verbatim, plus a real-GCC
+  report generated at runtime (explicit `--cxx`-style tool path argument,
+  the house pattern): tricky local header names (space, backslash,
+  hash, dollar, tab) round-trip through `gcc -MD` and decode back to
+  the original spellings. The M2 retained host-local report fixture was
+  not checked in and is not ported.
