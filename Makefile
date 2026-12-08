@@ -16,25 +16,22 @@ export CC CXX
 # Second pinned toolchain for sanitizer jobs only (docs/QUALITY.md mandates
 # Clang configurations); g++-16 stays the build and coverage compiler.
 CLANG = /home/linuxbrew/.linuxbrew/bin/clang++
-# Coverage tooling (approved 2026-11-20): lcov merges gcov data, genhtml reports.
-LCov = /home/linuxbrew/.linuxbrew/bin/lcov
-GCovTool = /home/linuxbrew/.linuxbrew/bin/gcov-16
-# The brew genhtml bottle is broken on this host (requires an LCOV::Util
-# module the formula never installs); use the upstream lcov-2.6 genhtml.
-# LCOV_TARBALL is fetched once into .bootstrap; perl deps live in
-# .bootstrap/perl-lib (cpanm --local-lib; untracked).
-LCOV_VERSION := 2.6
-LCOV_TARBALL = $(BOOTSTRAP_ROOT)/lcov-$(LCOV_VERSION).tar.gz
-LCOV_SRC = $(BOOTSTRAP_ROOT)/lcov-$(LCOV_VERSION)
-GENHTML = $(LCOV_SRC)/bin/genhtml
-LCOV_PERL_LIB = $(BOOTSTRAP_ROOT)/perl-lib/lib/perl5
+# Coverage tooling: gcovr (pinned local venv install). lcov 2.6's perl
+# dependency chain (DateTime -> namespace::autoclean -> Variable::Magic XS)
+# cannot be installed host-portably without system packages; gcovr reads the
+# same gcov data. Create with: python3 -m venv .bootstrap/venv &&
+# .bootstrap/venv/bin/pip install gcovr. See GOAL-linux-pm-release.md G1.
+GCOVR ?= $(BOOTSTRAP_ROOT)/venv/bin/gcovr
+GCovTool ?= gcov
 # TSan job scope: process_test excluded (children are uninstrumented).
 CAP_CORE_TSAN_TESTS := diagnostic_test filesystem_test sync_test sync_stress_test
-# Recorded coverage baseline; waiver: projects/cap-core/COVERAGE-WAIVER.md.
-# Raw policy gates (85/75) apply once T05 fault injection makes the excluded
-# paths testable; until then the gate is no-regression vs this baseline.
-CAP_COV_BASELINE_LINE := 79
-CAP_COV_BASELINE_BRANCH := 66
+# Recorded no-regression coverage baseline (gcovr, this-host measurement
+# 2026-12-08: 83.4% lines / 52.4% branches; see COVERAGE-WAIVER.md addendum).
+# The release goal's 95/95 line+branch gate applies at candidate freeze
+# (GOAL-linux-pm-release.md); until cap-core reaches it the gate is
+# no-regression vs this baseline.
+CAP_COV_BASELINE_LINE := 83
+CAP_COV_BASELINE_BRANCH := 52
 GIT ?= git
 BOOST_VERSION ?=
 BOOST_COMMIT ?=
@@ -213,11 +210,12 @@ sanitize: prerequisites
 	done
 	@printf '%s\n' "sanitize: ASan+UBSan+LeakSanitizer (all $(words $(CAP_CORE_TESTS)) suites) and TSan passed." "sanitize: TSan scope: $(CAP_CORE_TSAN_TESTS); digest_test and primitives_test not run (single-threaded); process_test not run (uninstrumented children)." 'sanitize: MSan not run (no fully instrumented dependencies).'
 
-# Module coverage: g++-16 instrumented build, lcov merge, genhtml report,
-# baseline gate (projects/cap-core/COVERAGE-WAIVER.md).
-# lcov's C/C++ branch filter needs cppm added to its default extensions.
+# Module coverage: instrumented -fprofile-arcs build, gcovr report,
+# no-regression baseline gate (projects/cap-core/COVERAGE-WAIVER.md).
+# gcovr replaces lcov (see the GCOVR comment above); the run loop covers
+# every CAP_CORE_TESTS suite dynamically.
 core-coverage: prerequisites
-	@command -v $(LCov) >/dev/null || { echo 'ERROR: lcov is required (brew install lcov)' >&2; exit 1; }
+	@test -x '$(GCOVR)' || { echo 'ERROR: gcovr not found at $(GCOVR); create the pinned venv install (see GCOVR comment)' >&2; exit 1; }
 	@rm -rf '$(BOOTSTRAP_ROOT)/coverage'
 	@mkdir -p '$(BOOTSTRAP_ROOT)/coverage'
 	@for module in $(CAP_CORE_MODULES); do \
@@ -233,23 +231,20 @@ core-coverage: prerequisites
 	    $(CXX) -O1 -fprofile-arcs $$obj $(addprefix $(BOOTSTRAP_ROOT)/coverage/,$(addsuffix .o,$(CAP_CORE_MODULES))) -o "$(BOOTSTRAP_ROOT)/coverage/cov-$$name" || exit 1; \
 	  fi; \
 	done
-	@'$(BOOTSTRAP_ROOT)/coverage/cov-diagnostic_test' '$(CAP_CORE_TEST_GOLDEN)'
-	@'$(BOOTSTRAP_ROOT)/coverage/cov-filesystem_test'
-	@'$(BOOTSTRAP_ROOT)/coverage/cov-process_test'
-	@'$(BOOTSTRAP_ROOT)/coverage/cov-digest_test'
-	@'$(BOOTSTRAP_ROOT)/coverage/cov-primitives_test'
-	@$(LCov) --capture --directory '$(BOOTSTRAP_ROOT)/coverage' --gcov-tool $(GCovTool) --filter branch --rc branch_coverage=1 --rc c_file_extensions=c,h,i,C,H,I,icc,cpp,cc,cxx,hh,hpp,hxx,cppm $(foreach module,$(CAP_CORE_MODULES),--include '*/projects/cap-core/$(module).cppm') --output-file '$(BOOTSTRAP_ROOT)/coverage/module.info'
-	@test -f '$(GENHTML)' || { \
-	  test -f '$(LCOV_TARBALL)' || curl -fsSL -o '$(LCOV_TARBALL)' "https://github.com/linux-test-project/lcov/releases/download/v$(LCOV_VERSION)/lcov-$(LCOV_VERSION).tar.gz" || exit 1; \
-	  tar xzf '$(LCOV_TARBALL)' -C '$(BOOTSTRAP_ROOT)' 'lcov-$(LCOV_VERSION)/bin/genhtml' 'lcov-$(LCOV_VERSION)/lib' || exit 1; \
-	}
-	@PERL5LIB='$(LCOV_PERL_LIB)' $(GENHTML) '$(BOOTSTRAP_ROOT)/coverage/module.info' --branch-coverage --rc branch_coverage=1 --output-directory '$(BOOTSTRAP_ROOT)/coverage/html' > /dev/null
-	@$(LCov) --summary '$(BOOTSTRAP_ROOT)/coverage/module.info' --rc branch_coverage=1 > '$(BOOTSTRAP_ROOT)/coverage/summary.txt'
+	@for name in $(notdir $(patsubst %.cpp,%,$(CAP_CORE_TESTS))); do \
+	  if [ "$$name" = "diagnostic_test" ]; then \
+	    "$(BOOTSTRAP_ROOT)/coverage/cov-$$name" '$(CAP_CORE_TEST_GOLDEN)'; \
+	  else \
+	    "$(BOOTSTRAP_ROOT)/coverage/cov-$$name"; \
+	  fi; \
+	done
+	@$(GCOVR) '$(BOOTSTRAP_ROOT)/coverage' --filter 'projects/cap-core/[^/]*\.cppm' --gcov-executable '$(GCovTool)' --txt --print-summary --html-details '$(BOOTSTRAP_ROOT)/coverage/html.html' > '$(BOOTSTRAP_ROOT)/coverage/summary.txt'
 	@cat '$(BOOTSTRAP_ROOT)/coverage/summary.txt'
-	@awk -F'[:%]' '/^ *lines/ {gsub(/[^0-9.]/,"",$$2); l=$$2} /^ *branches/ {gsub(/[^0-9.]/,"",$$2); b=$$2} END { printf "coverage gate: lines=%s%% branches=%s%% (baseline >=%s%% / >=%s%%)\n", l, b, MINL, MINB; exit !(l+0 >= MINL+0 && b+0 >= MINB+0) }' MINL='$(CAP_COV_BASELINE_LINE)' MINB='$(CAP_COV_BASELINE_BRANCH)' '$(BOOTSTRAP_ROOT)/coverage/summary.txt' \
+	@awk -F'[:%]' '/^lines:/ {gsub(/[^0-9.]/,"",$$2); l=$$2} /^branches:/ {gsub(/[^0-9.]/,"",$$2); b=$$2} END { printf "coverage gate: lines=%s%% branches=%s%% (baseline >=%s%% / >=%s%%)\n", l, b, MINL, MINB; exit !(l+0 >= MINL+0 && b+0 >= MINB+0) }' MINL='$(CAP_COV_BASELINE_LINE)' MINB='$(CAP_COV_BASELINE_BRANCH)' '$(BOOTSTRAP_ROOT)/coverage/summary.txt' \
 	  || { echo 'ERROR: cap-core coverage regressed below the recorded baseline; see projects/cap-core/COVERAGE-WAIVER.md' >&2; exit 1; }
-	@sh projects/cap-core/tests/digest-coverage-gate.sh '$(BOOTSTRAP_ROOT)/coverage/module.info' '$(CURDIR)/projects/cap-core/digest.cppm'
-	@echo 'core-coverage: report at .bootstrap/coverage/html/index.html'
+	@awk 'BEGIN { found = 0 } /cap-core\/digest\.cppm/ { found = 1; v = $$4; gsub(/[^0-9.]/, "", v); if (v + 0 < 95) { printf "digest coverage %s%% below the 95%% critical-algorithm threshold\n", v > "/dev/stderr"; bad = 1 } } END { if (!found) { print "digest.cppm missing from the coverage report" > "/dev/stderr"; bad = 1 } exit bad }' '$(BOOTSTRAP_ROOT)/coverage/summary.txt' \
+	  || { echo 'ERROR: digest critical-algorithm coverage gate failed' >&2; exit 1; }
+	@echo 'core-coverage: report at .bootstrap/coverage/html.html'
 
 # Stage-0 bootstrap: the pinned compiler builds the driver, which compiles
 # and verifies the stage-1 executable against the installed Boost.

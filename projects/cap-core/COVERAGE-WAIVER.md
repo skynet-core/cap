@@ -81,3 +81,34 @@ no longer marks covered after migration from the included header.
 
 Lane A (cap-core). Baseline and waiver changes require milestone review per
 [the quality policy](../../docs/QUALITY.md#merge-and-release-gates).
+
+## Addendum — gcovr tool change and re-baseline (2026-12-08)
+
+Owner direction for the Linux PM release goal disables hosted CI and moves
+all verification local (see `docs/GOAL-linux-pm-release.md`). On the current
+Linux x86-64 host, lcov 2.6's perl dependency chain (DateTime →
+namespace::autoclean → Variable::Magic, an XS module) cannot be satisfied
+without system package installs, so `make core-coverage` now uses **gcovr
+8.9** from the pinned local venv install (`.bootstrap/venv`), reading the
+same gcov data. The historical lcov baseline floors (79/66) and the
+2026-11-20 migration measurements above are recorded for history; gcovr
+aggregates branches differently (878 branch outcomes vs lcov's 191 on the
+same code), so the numbers are **not like-for-like comparable** and the gate
+was re-baselined on the 2026-12-08 gcovr measurement:
+
+- lines: 83.4% (483 of 579) → gate >= 83%
+- branches: 52.4% (460 of 878) → gate >= 52%
+- functions: 97.9% (47 of 48)
+
+Per-file (gcovr, 2026-12-08): `sync.cppm` 93% lines (uncovered: the
+documented contract-violation double-park path and the notify/park race
+reclaim path — targeted tests are G1 follow-up work toward the 95% gate),
+`filesystem.cppm` 75%, `process.cppm` 71%, `digest.cppm` 100% (critical
+gate in force), remainder 96–100%.
+
+Waiver classes 1–3 above remain in force unchanged. The release goal's
+95/95 line+branch gate (QUALITY.md, GOAL-linux-pm-release.md) applies at
+candidate freeze; cap-core is below it and the lift is tracked G1 work —
+the dominant gaps are the filesystem/process kernel-fault branches (class 2,
+awaiting fault injection) and the gcov-unrecordable child fork/exec block
+(class 1). No gate is claimed met until measured on the exact candidate.
