@@ -60,7 +60,7 @@ BOOTSTRAP_PROBES_ROOT := $(BOOTSTRAP_ROOT)/bootstrap-probes
 BOOTSTRAP_MODULE_PROBE := projects/cap-bootstrap/tests/module_probe.cppm
 BOOTSTRAP_MODULE_PROBE_TEST := projects/cap-bootstrap/tests/module_probe_test.cpp
 
-.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-resolver test-build test-cli test-compdb bench-core bench-parser profile-core profile-parser
+.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-resolver test-sources test-build test-cli test-compdb bench-core bench-parser profile-core profile-parser
 help:
 	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:
@@ -303,12 +303,15 @@ ZLIB_SDK ?= $(firstword $(wildcard /usr/lib/libz.so /lib/x86_64-linux-gnu/libz.s
 
 # Order matters: GCC requires each module interface to be compiled after
 # every module it imports (BMI must exist before the importer compiles).
+# Object names are path-flattened (projects/<dir>/<name>.cppm ->
+# <dir>__<name>.o) so distinct modules never collide on one object file.
 CAP_TEST_MODULES := \
   projects/cap-core/diagnostic.cppm projects/cap-core/clock.cppm \
   projects/cap-core/stop_token.cppm projects/cap-core/digest.cppm \
   projects/cap-core/logger.cppm projects/cap-core/filesystem.cppm \
   projects/cap-core/sync.cppm projects/cap-core/process.cppm \
   projects/cap-lock/lock_local.cppm projects/cap-resolver/resolver.cppm \
+  projects/cap-sources/sources.cppm \
   projects/cap-manifest/manifest.cppm \
   projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
   projects/cap-workspace/dependencies.cppm projects/cap-toolchain/host.cppm \
@@ -316,7 +319,9 @@ CAP_TEST_MODULES := \
   projects/cap-build/native_binary.cppm projects/cap-compdb/src/compdb.cppm \
   projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm \
   projects/cap-cli/standalone.cppm
-CAP_TEST_OBJECTS := $(addprefix $(TEST_MODULES_DIR)/,$(patsubst %.cppm,%.o,$(notdir $(CAP_TEST_MODULES))))
+CAP_TEST_OBJECT_NAMES := \
+  $(addsuffix .o,$(subst /,__,$(patsubst projects/%.cppm,%,$(CAP_TEST_MODULES))))
+CAP_TEST_OBJECTS := $(addprefix $(TEST_MODULES_DIR)/,$(CAP_TEST_OBJECT_NAMES))
 
 # Compile one test translation unit against the shared module cache (the
 # BMI cache is cwd-relative, exactly like core-test) and link it.
@@ -328,7 +333,7 @@ test-modules: prerequisites
 	@test -f '$(BOOST_STAMP)' && test -f '$(BOOST_JSON_LIB)' || { echo 'ERROR: verified pinned Boost install missing; run make boost-build with the verified BOOST_VERSION/BOOST_COMMIT pin first' >&2; exit 1; }
 	@mkdir -p '$(TEST_MODULES_DIR)' '$(TEST_BIN)' '$(TEST_DIR)/scratch'
 	@cd '$(TEST_MODULES_DIR)' && for src in $(CAP_TEST_MODULES); do \
-	  obj=$${src##*/}; obj=$${obj%.cppm}.o; \
+	  obj=$$(echo "$$src" | sed -e 's|^projects/||' -e 's|/|__|g' -e 's|\.cppm$$|.o|'); \
 	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/'$$src -o "$$obj" || exit 1; \
 	done
 	@echo 'test-modules: built $(words $(CAP_TEST_MODULES)) module interfaces in $(TEST_MODULES_DIR)'
@@ -375,6 +380,12 @@ test-resolver: test-modules
 	$(call cap_test_build,projects/cap-resolver/tests/resolver_test.cpp,resolver_test); \
 	'$(TEST_BIN)/resolver_test'; \
 	printf 'PASS cap-resolver: resolver_test\n'
+
+test-sources: test-modules
+	@set -eu; \
+	$(call cap_test_build,projects/cap-sources/tests/sources_test.cpp,sources_test); \
+	'$(TEST_BIN)/sources_test'; \
+	printf 'PASS cap-sources: sources_test\n'
 
 test-toolchain: test-modules
 	@set -eu; \
@@ -464,7 +475,7 @@ test-compdb: test-modules
 	CAP_TEST_CXX='$(CXX)' CAP_TEST_AR='$(AR_TOOL)' python3 '$(CURDIR)/projects/cap-compdb/fixtures/fixture_test.py'; \
 	printf 'PASS cap-compdb: reference fixture harness\n'
 
-test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-resolver test-build test-cli test-compdb
+test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-resolver test-sources test-build test-cli test-compdb
 	@printf 'test: all local suites passed\n'
 
 check: test
