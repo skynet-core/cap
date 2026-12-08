@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <coroutine>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -12,7 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 import cap.core.diagnostic;
@@ -61,17 +66,174 @@ FetchRequest path_request(std::string name, std::string path) {
 /// @param[in] context Test context label.
 void expect_error(const cap::core::Result<cap::sources::FetchResult> &result,
                   ErrorCode expected, std::string_view context) {
-  assert(!result);
+  const std::string label(context);
   if (result) {
-    const std::string label(context);
     std::fprintf(stderr, "%s: expected failure\n", label.c_str());
     std::abort();
   }
+  assert(!result);
   const cap::core::Diagnostic &diagnostic = result.error();
+  if (diagnostic.code != expected) {
+    std::fprintf(stderr, "%s: expected code %d, got %d (%s)\n",
+                 label.c_str(), static_cast<int>(expected),
+                 static_cast<int>(diagnostic.code),
+                 diagnostic.message.c_str());
+    std::abort();
+  }
   assert(diagnostic.code == expected);
   assert(!diagnostic.message.empty());
   assert(diagnostic.severity == cap::core::Severity::error);
 }
+
+/// Converts \p s to its exact bytes (std::byte has no implicit char
+/// conversion).
+/// @param[in] s Source string.
+/// @return The source bytes in order.
+std::vector<std::byte> to_bytes(std::string_view s) {
+  const auto *first = reinterpret_cast<const std::byte *>(s.data());
+  return std::vector<std::byte>(first, first + s.size());
+}
+
+/// Removes staging roots whose names start with \p prefix — the
+/// pid-scoped mkdtemp roots successful fetches keep until the G3 store
+/// takes over placement.
+/// @param[in] prefix Staging name prefix, including the pid component.
+void cleanup_staging(const std::string &prefix) {
+  for (const auto &entry :
+       fs::directory_iterator(fs::temp_directory_path())) {
+    if (entry.path().filename().string().rfind(prefix, 0) == 0)
+      fs::remove_all(entry.path());
+  }
+}
+
+/// Minimal read-only HTTP fixture server: serves a fixed route map on
+/// 127.0.0.1 with an ephemeral port; anything else is 404. Test-only:
+/// sequential connections, Connection: close, no persistence, no TLS —
+/// enough to exercise the registry fetcher's transport contract without
+/// a real registry.
+class FixtureServer {
+public:
+  FixtureServer() = default;
+  /// Stops the server (idempotent); the destructor stops as well.
+  ~FixtureServer() { stop(); }
+  /// Not copyable (owns a socket and a thread).
+  FixtureServer(const FixtureServer &) = delete;
+  /// Not copy-assignable.
+  FixtureServer &operator=(const FixtureServer &) = delete;
+
+  /// Adds one route (exact request path to body). Call before start().
+  /// @param[in] path Request path to serve.
+  /// @param[in] body Exact response body.
+  void add(std::string path, std::string body) {
+    routes_.emplace_back(std::move(path), std::move(body));
+  }
+
+  /// Binds 127.0.0.1:0 and starts the accept thread.
+  /// @return The bound port (host byte order).
+  std::uint16_t start() {
+    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    assert(listen_fd_ >= 0);
+    const int reuse = 1;
+    ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse,
+                 sizeof reuse);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    assert(::bind(listen_fd_, reinterpret_cast<sockaddr *>(&addr),
+                  sizeof addr) == 0);
+    assert(::listen(listen_fd_, 8) == 0);
+    socklen_t len = sizeof addr;
+    assert(::getsockname(listen_fd_, reinterpret_cast<sockaddr *>(&addr),
+                         &len) == 0);
+    port_ = ::ntohs(addr.sin_port);
+    // Bounded accept(): the loop rechecks the running flag every 100 ms
+    // so stop() never races a blocking accept.
+    timeval tv{0, 100000};
+    ::setsockopt(listen_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    running_.store(true, std::memory_order_release);
+    thread_ = std::thread([this] { serve_loop(); });
+    return port_;
+  }
+
+  /// Stops the accept thread and joins it; closes the listener.
+  void stop() {
+    if (!running_.exchange(false, std::memory_order_acq_rel))
+      return;
+    if (thread_.joinable())
+      thread_.join();
+    ::close(listen_fd_);
+    listen_fd_ = -1;
+  }
+
+private:
+  /// Accept/serve loop until stopped.
+  void serve_loop() {
+    while (running_.load(std::memory_order_acquire)) {
+      sockaddr_in peer{};
+      socklen_t peer_len = sizeof peer;
+      const int fd =
+          ::accept(listen_fd_, reinterpret_cast<sockaddr *>(&peer), &peer_len);
+      if (fd < 0)
+        continue; // SO_RCVTIMEO wakeup or signal; recheck the flag.
+      serve_connection(fd);
+    }
+  }
+
+  /// Reads one request, routes it, writes the response and closes.
+  /// @param[in] fd Connected socket; closed by this function.
+  void serve_connection(int fd) {
+    std::string request;
+    char buf[4096];
+    // These fixture requests are header-only and small; read until the
+    // header terminator (bounded) or EOF.
+    while (request.find("\r\n\r\n") == std::string::npos &&
+           request.size() < 16 * sizeof buf) {
+      const ssize_t got = ::recv(fd, buf, sizeof buf, 0);
+      if (got <= 0)
+        break;
+      request.append(buf, static_cast<size_t>(got));
+    }
+    std::string path;
+    if (request.rfind("GET ", 0) == 0) {
+      const std::size_t end = request.find(' ', 4);
+      if (end != std::string::npos)
+        path = request.substr(4, end - 4);
+    }
+    const auto route = std::find_if(
+        routes_.begin(), routes_.end(),
+        [&](const auto &entry) { return entry.first == path; });
+    std::string response;
+    if (route != routes_.end()) {
+      response = "HTTP/1.1 200 OK\r\nContent-Length: " +
+                 std::to_string(route->second.size()) +
+                 "\r\nConnection: close\r\n\r\n" + route->second;
+    } else {
+      response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n"
+                 "Connection: close\r\n\r\n";
+    }
+    std::size_t written = 0;
+    while (written < response.size()) {
+      const ssize_t sent = ::send(fd, response.data() + written,
+                                  response.size() - written, 0);
+      if (sent <= 0)
+        break;
+      written += static_cast<size_t>(sent);
+    }
+    ::close(fd);
+  }
+
+  /// Accept-loop running flag.
+  std::atomic<bool> running_{false};
+  /// Listening socket.
+  int listen_fd_ = -1;
+  /// Bound port (host byte order).
+  std::uint16_t port_ = 0;
+  /// Accept thread.
+  std::thread thread_;
+  /// Fixed route map (written before start, read-only while serving).
+  std::vector<std::pair<std::string, std::string>> routes_;
+};
 
 /// Drives a fetch to completion without a coroutine frame: eager fetches
 /// complete immediately; suspending fetches are polled (G2 tests avoid
@@ -544,18 +706,112 @@ int main() {
 
     fs::remove_all(repo_root);
     // Clean the staging roots successful fetches left behind (the G3
-    // store takes over artifact placement later). Scoped to this
-    // process's pid prefix so concurrent runs cannot delete each other's
-    // staging directories.
-    const std::string staging_prefix =
-        "cap-git-fetch-" + std::to_string(::getpid()) + "-";
-    for (const auto &entry :
-         std::filesystem::directory_iterator(std::filesystem::temp_directory_path())) {
-      if (entry.path().filename().string().rfind(staging_prefix, 0) == 0)
-        std::filesystem::remove_all(entry.path());
-    }
+    // store takes over artifact placement later).
+    cleanup_staging("cap-git-fetch-" + std::to_string(::getpid()) + "-");
   }
 
-  std::printf("cap-sources path fetcher: all checks passed\n");
+  // Registry source fetcher (G2): a local fixture HTTP server serves a
+  // known artifact; the fetcher downloads it with curl over the
+  // awaitable process contract and verifies the declared digest.
+  {
+    const std::string artifact_body = "registry artifact bytes\n";
+    FixtureServer server;
+    constexpr const char *dep_name = "regdep";
+    server.add(std::string("/") + dep_name + "/1.0.0/artifact",
+               artifact_body);
+    const std::uint16_t port = server.start();
+    const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+    cap::core::LocalProcessRunner async_runner;
+    const cap::sources::RegistrySourceFetcher registry_fetcher(
+        async_runner, filesystem, "/usr/bin/curl");
+    const cap::core::StopToken stop;
+
+    const std::vector<std::byte> artifact_bytes = to_bytes(artifact_body);
+    const cap::core::Digest expected_digest =
+        cap::core::Digest::from_bytes(artifact_bytes);
+    const cap::core::Digest wrong_digest =
+        cap::core::Digest::from_bytes(to_bytes("other"));
+
+    auto registry_request = [&](std::string version,
+                                std::optional<cap::core::Digest> digest,
+                                const std::string &registry) {
+      FetchRequest request;
+      request.name = dep_name;
+      request.pin.kind = cap::sources::SourcePinKind::Registry;
+      request.pin.registry = registry;
+      request.pin.version = std::move(version);
+      request.pin.digest = std::move(digest);
+      return request;
+    };
+
+    // Success: verified digest, staged artifact with exact bytes.
+    {
+      auto result = fetch_now(
+          registry_fetcher,
+          registry_request("1.0.0", expected_digest, base), stop);
+      if (!result) {
+        std::fprintf(stderr, "registry fetch failed: %s | fix: %s\n",
+                     result.error().message.c_str(),
+                     result.error().remediation.c_str());
+        std::abort();
+      }
+      assert(result->artifact_digest);
+      assert(*result->artifact_digest == expected_digest);
+      assert(result->artifact_path);
+      auto staged = filesystem.read(*result->artifact_path);
+      if (!staged) {
+        std::fprintf(stderr, "staged artifact unreadable\n");
+        std::abort();
+      }
+      assert(staged);
+      assert(*staged == artifact_bytes);
+    }
+    // Digest mismatch on real served bytes: integrity_failure.
+    expect_error(
+        fetch_now(registry_fetcher,
+                  registry_request("1.0.0", wrong_digest, base), stop),
+        cap::core::ErrorCode::integrity_failure, "digest mismatch");
+    // Unknown artifact (fixture 404): curl --fail -> transient_io.
+    expect_error(
+        fetch_now(registry_fetcher,
+                  registry_request("9.9.9", expected_digest, base), stop),
+        cap::core::ErrorCode::transient_io, "http 404");
+    // Missing declared digest: invalid_input (no trust without it).
+    expect_error(
+        fetch_now(
+            registry_fetcher,
+            registry_request("1.0.0", std::nullopt, base), stop),
+        cap::core::ErrorCode::invalid_input, "no digest");
+    // Missing version / base url: invalid_input.
+    expect_error(
+        fetch_now(registry_fetcher,
+                  registry_request("", expected_digest, base), stop),
+        cap::core::ErrorCode::invalid_input, "no version");
+    expect_error(fetch_now(registry_fetcher,
+                           registry_request("1.0.0", expected_digest, ""),
+                           stop),
+                 cap::core::ErrorCode::invalid_input, "no base url");
+    // Non-registry pin on the registry fetcher is unsupported.
+    expect_error(fetch_now(registry_fetcher, path_request("member", "member"),
+                           stop),
+                 cap::core::ErrorCode::unsupported_capability, "path pin");
+    // Stop requested before the operation cancels at entry.
+    {
+      cap::core::StopToken stopped;
+      stopped.request_stop();
+      expect_error(fetch_now(registry_fetcher,
+                             registry_request("1.0.0", expected_digest,
+                                              base),
+                             stopped),
+                   cap::core::ErrorCode::cancellation, "stop before start");
+    }
+
+    server.stop();
+    cleanup_staging("cap-registry-fetch-" + std::to_string(::getpid()) +
+                    "-");
+  }
+
+  std::printf("cap-sources: all checks passed\n");
   return 0;
 }

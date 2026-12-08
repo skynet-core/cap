@@ -85,7 +85,19 @@ implementation:
   exercised against a local fixture server only (no real registry, no
   production credentials); artifacts are verified against declared
   digests; transport failures are `transient_io`; digest mismatch is
-  `integrity_failure`; no plaintext fallback.
+  `integrity_failure`; no plaintext fallback. Frozen 2026-12-08 for the
+  client slice: `SourcePin` carries the optional declared artifact
+  `digest` (required by the registry fetcher — absent is
+  `invalid_input`); the artifact URL is
+  `<registry>/<name>/<version>/artifact` with the curl CLI fetched as a
+  direct-argv process through `run_async` (`--fail --silent
+  --show-error --output <staging>/artifact`); the downloaded bytes are
+  read through the injected filesystem, hashed and compared with the
+  declared digest; the verified outcome publishes `artifact_path` (the
+  pid-scoped staging file, kept until the G3 store takes over) and
+  `artifact_digest`. curl nonzero exit or timeout is `transient_io`
+  (stderr is not embedded); a malformed digest never falls back to
+  trust.
 - Every fetch verifies its digest before the artifact counts as available
   (goal acceptance fixture); `StopToken` cancellation terminates in-flight
   processes and closes transfers; partial downloads are never published.

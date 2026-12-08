@@ -11,13 +11,14 @@ implemented or ABI-stable API.
 | Type | Kind | Planned methods / fields |
 |---|---|---|
 | `SourcePinKind` | enum (frozen G2) | `Path, Git, Registry` — workspace members live in-tree and are not fetched |
-| `SourcePin` | value (frozen G2) | `kind, path, git_url, git_rev, registry, version` |
+| `SourcePin` | value (frozen G2) | `kind, path, git_url, git_rev, registry, version, digest` (optional declared artifact digest — registry verification input) |
 | `FetchRequest` | value (frozen G2) | `name, pin` |
-| `FetchResult` | value (frozen G2) | `manifest_digest` (optional) — SHA-256 of the exact member manifest bytes (ADR-0020 checksum input); `tree_digest` (optional) — canonical tree digest v1 of checked-out content (git fetches) |
+| `FetchResult` | value (frozen G2) | `manifest_digest` (optional) — SHA-256 of the exact member manifest bytes (ADR-0020 checksum input); `tree_digest` (optional) — canonical tree digest v1 of checked-out content (git fetches); `artifact_path` + `artifact_digest` (optional) — verified staging artifact and its content digest (registry fetches) |
 | `FetchAwaitable` | awaitable (frozen G2) | `await_ready(), await_suspend(), await_resume()` — single-use; polls without a coroutine frame; owner-destroy quiescence owned by the G3 executor |
 | `ISourceFetcher` | interface (frozen G2) | `fetch_async(request, stop) -> FetchAwaitable` — awaitable-first per ADR-0027 |
 | `PathSourceFetcher` | adapter (frozen G2) | containment-validated path fetch, eager completion; Git/Registry pins unsupported in this fetcher |
 | `GitSourceFetcher` | adapter (frozen G2) | clone → `rev-parse --verify <rev>^{commit}` → checkout → tree-digest verification over `run_async` (direct-argv git CLI); per-operation pid-scoped staging root; non-git pins unsupported |
+| `RegistrySourceFetcher` | adapter (frozen G2) | curl GET `<registry>/<name>/<version>/artifact` over `run_async` (direct-argv, fixture-registry tested); sha256 verification against the pin's declared digest; transport failure `transient_io`, mismatch `integrity_failure`; pid-scoped staging file |
 | `tree_digest` | function (frozen G2) | canonical tree digest v1 (length-framed sorted records, SHA-256); top-level `.git` excluded (VCS metadata is not content); alias/dangling/non-regular entries fail closed |
 | `IPackageSource` | interface | `resolve(request), fetch(identity)->SourceTree` |
 | `RegistrySource` | adapter | `metadata(), download_verified()` |

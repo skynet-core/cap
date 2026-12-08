@@ -4,10 +4,11 @@
 // refinement, tree digest v1 and the git source recorded there).
 // This slice: the injected awaitable ISourceFetcher interface, the path
 // source (workspace containment + exact member-manifest digest, the lock
-// checksum input), the canonical tree digest v1 and the git source
-// fetcher (clone/rev-parse/checkout over the awaitable process contract).
-// The registry fetcher arrives in a later G2 slice; path pins on the git
-// fetcher report unsupported_capability.
+// checksum input), the canonical tree digest v1, the git source fetcher
+// (clone/rev-parse/checkout over the awaitable process contract) and the
+// read-only registry fetcher (curl download + declared-digest
+// verification). Pins of the wrong kind on any fetcher report
+// unsupported_capability.
 module;
 
 #include <algorithm>
@@ -76,6 +77,10 @@ struct SourcePin {
   std::string registry;
   /// Resolved version (Registry).
   std::string version;
+  /// Declared artifact content digest (Registry): the registry fetcher
+  /// verifies the downloaded bytes against it before the artifact counts
+  /// as available; absent is invalid_input.
+  std::optional<cap::core::Digest> digest;
 };
 
 /// One fetch request: dependency identity plus its source pin.
@@ -96,6 +101,12 @@ struct FetchResult {
   /// that check out content (git); unset for path fetches until the G3
   /// store introduces tree-hashed path artifacts.
   std::optional<cap::core::Digest> tree_digest;
+  /// Staged artifact file (registry fetches): kept until the G3 store
+  /// takes over placement; the path the fetcher verified.
+  std::optional<std::string> artifact_path;
+  /// Verified content digest of the artifact (registry fetches); equals
+  /// the pin's declared digest by construction of the verification.
+  std::optional<cap::core::Digest> artifact_digest;
 };
 
 namespace detail {
@@ -254,6 +265,38 @@ FetchTask git_driver(std::shared_ptr<GitOperation> operation,
                      const std::string &git_binary,
                      const cap::core::StopToken &stop);
 
+/// One registry fetch operation's staging state.
+struct RegistryOperation {
+  /// Artifact url (registry base + name + version + /artifact).
+  std::string url;
+  /// Staging root (mkdtemp); removed on failure, kept on success until
+  /// the G3 store takes over.
+  std::string work_dir;
+  /// Staged artifact file path inside the staging root.
+  std::string artifact_path;
+  /// Declared content digest to verify the download against.
+  cap::core::Digest digest;
+};
+
+/// Driver coroutine: downloads the artifact with the curl CLI, reads it
+/// back through the injected filesystem and publishes the verified
+/// content digest. Never throws; every failure publishes a diagnostic and
+/// removes the staging root. Borrowed runner/filesystem/curl/token must
+/// outlive the operation (the fetcher and the caller's token rules).
+/// @param[in] operation Staging state (frame-owned).
+/// @param[in] session Completion state published on finish.
+/// @param[in] runner Injected asynchronous process runner.
+/// @param[in] fs Injected filesystem adapter (artifact read-back).
+/// @param[in] curl_binary Trusted curl executable path.
+/// @param[in] stop Cancellation token; must outlive the operation.
+/// @return FetchTask Suspended driver task.
+FetchTask registry_driver(std::shared_ptr<RegistryOperation> operation,
+                          std::shared_ptr<FetchSession> session,
+                          const cap::core::IAsyncProcessRunner &runner,
+                          const cap::core::IFileSystem &fs,
+                          const std::string &curl_binary,
+                          const cap::core::StopToken &stop);
+
 } // namespace detail
 
 /// Single-use awaitable yielding the result of one fetch_async operation.
@@ -307,6 +350,7 @@ private:
 
   friend class PathSourceFetcher;
   friend class GitSourceFetcher;
+  friend class RegistrySourceFetcher;
 };
 
 /// Fetches one resolved dependency and returns its verified digest.
@@ -478,6 +522,56 @@ private:
   const cap::core::IFileSystem *fs_;
   /// Trusted git executable path.
   std::string git_;
+};
+
+/// Registry source fetcher (read-only): downloads the pinned artifact
+/// with the curl CLI over the injected asynchronous process runner
+/// (direct-argv, never a shell), verifies the bytes against the pin's
+/// declared digest and publishes the staged artifact plus the verified
+/// digest.
+///
+/// The artifact URL is `<registry>/<name>/<version>/artifact`; the
+/// registry field carries the base URL (fixture servers in G2 tests; no
+/// real registry, no credentials). Transport failures (curl nonzero exit
+/// or timeout) are `transient_io`; a digest mismatch is
+/// `integrity_failure`; there is no plaintext fallback and no trust
+/// without the declared digest. Each operation stages into its own
+/// pid-scoped mkdtemp root, removed on failure and kept on success until
+/// the G3 store takes over placement. The declared stop token must
+/// outlive the operation (the awaitable completes or is destroyed
+/// first), matching the process contract.
+class RegistrySourceFetcher final : public ISourceFetcher {
+public:
+  /// Binds the fetcher to a process runner, filesystem and curl binary.
+  /// @param[in] runner Injected asynchronous process runner; borrowed for
+  ///        the fetcher's lifetime and must outlive it.
+  /// @param[in] fs Injected filesystem adapter; borrowed likewise.
+  /// @param[in] curl Trusted curl executable path (absolute, or
+  ///        resolvable per the process contract).
+  RegistrySourceFetcher(const cap::core::IAsyncProcessRunner &runner,
+                        const cap::core::IFileSystem &fs, std::string curl)
+      : runner_(&runner), fs_(&fs), curl_(std::move(curl)) {}
+
+  /// Starts the registry fetch and returns its awaitable.
+  /// @param[in] request Fetch request with a Registry pin carrying the
+  ///        declared artifact digest.
+  /// @param[in] stop Cancellation token; observed at entry.
+  /// @return FetchAwaitable Awaitable yielding the staged artifact path
+  ///         and verified digest, or the documented diagnostics
+  ///         (cancellation, unsupported pin kind, invalid pin, staging
+  ///         failure, transport failure, digest mismatch).
+  /// @throws std::bad_alloc, std::length_error While building the
+  ///         operation state.
+  FetchAwaitable fetch_async(const FetchRequest &request,
+                             const cap::core::StopToken &stop) const override;
+
+private:
+  /// Borrowed asynchronous process runner.
+  const cap::core::IAsyncProcessRunner *runner_;
+  /// Borrowed filesystem adapter.
+  const cap::core::IFileSystem *fs_;
+  /// Trusted curl executable path.
+  std::string curl_;
 };
 
 /// Canonical content digest of a directory tree (tree digest v1, see
@@ -705,6 +799,68 @@ FetchTask git_driver(std::shared_ptr<GitOperation> operation,
   session->flag.notify();
 }
 
+FetchTask registry_driver(std::shared_ptr<RegistryOperation> operation,
+                          std::shared_ptr<FetchSession> session,
+                          const cap::core::IAsyncProcessRunner &runner,
+                          const cap::core::IFileSystem &fs,
+                          const std::string &curl_binary,
+                          const cap::core::StopToken &stop) {
+  auto publish_error = [&](Diagnostic diagnostic) {
+    std::error_code ec;
+    std::filesystem::remove_all(operation->work_dir, ec);
+    session->result = std::unexpected<Diagnostic>(std::move(diagnostic));
+    session->completed.store(true, std::memory_order_release);
+    session->flag.notify();
+  };
+
+  // Step 1: download the artifact with the curl CLI (--fail maps HTTP
+  // >= 400 to a nonzero exit; stderr is not embedded in diagnostics).
+  cap::core::ProcessSpec download_spec;
+  download_spec.argv = {curl_binary, "--fail", "--silent", "--show-error",
+                        "--output", operation->artifact_path,
+                        operation->url};
+  download_spec.env_allowlist = {"PATH", "HOME"};
+  download_spec.timeout = std::chrono::minutes(2);
+  auto download = co_await runner.run_async(download_spec, stop);
+  if (!download) {
+    publish_error(download.error());
+    co_return;
+  }
+  if (download->exit_code != 0 || download->timed_out) {
+    publish_error(make_diagnostic(
+        ErrorCode::transient_io,
+        std::string("registry download failed (exit ") +
+            std::to_string(download->exit_code) + ")",
+        "check the registry base url, the artifact path and fixture "
+        "availability"));
+    co_return;
+  }
+
+  // Step 2: read the artifact back through the injected filesystem and
+  // verify the declared digest (bounded local I/O on the resuming
+  // thread).
+  auto content = fs.read(operation->artifact_path);
+  if (!content) {
+    publish_error(content.error());
+    co_return;
+  }
+  const cap::core::Digest verified = cap::core::Digest::from_bytes(*content);
+  if (!(verified == operation->digest)) {
+    publish_error(make_diagnostic(
+        ErrorCode::integrity_failure,
+        "registry artifact digest mismatch",
+        "the served bytes do not match the declared digest; do not trust "
+        "the artifact"));
+    co_return;
+  }
+  FetchResult result;
+  result.artifact_path = operation->artifact_path;
+  result.artifact_digest = verified;
+  session->result = std::move(result);
+  session->completed.store(true, std::memory_order_release);
+  session->flag.notify();
+}
+
 } // namespace cap::sources::detail
 
 namespace cap::sources {
@@ -762,6 +918,78 @@ FetchAwaitable GitSourceFetcher::fetch_async(const FetchRequest &request,
   // Start the driver: it runs until the first process await parks.
   detail::FetchTask task =
       detail::git_driver(operation, session, *runner_, *fs_, git_, stop);
+  task.handle.resume();
+  session->driver = std::make_shared<detail::FetchTask>(std::move(task));
+
+  FetchAwaitable awaitable;
+  awaitable.session_ = std::move(session);
+  return awaitable;
+}
+
+FetchAwaitable RegistrySourceFetcher::fetch_async(
+    const FetchRequest &request, const cap::core::StopToken &stop) const {
+  auto session = std::make_shared<detail::FetchSession>();
+  auto fail = [&](Diagnostic diagnostic) {
+    session->result = std::unexpected<Diagnostic>(std::move(diagnostic));
+    session->completed.store(true, std::memory_order_release);
+    FetchAwaitable awaitable;
+    awaitable.session_ = std::move(session);
+    return awaitable;
+  };
+  if (stop.is_stop_requested())
+    return fail(detail::make_diagnostic(
+        ErrorCode::cancellation,
+        "fetch cancelled for dependency " + request.name,
+        "clear the stop request and retry"));
+  if (request.pin.kind != SourcePinKind::Registry)
+    return fail(detail::make_diagnostic(
+        ErrorCode::unsupported_capability,
+        "non-registry pin on the registry fetcher (dependency " +
+            request.name + ")",
+        "use a registry pin with this fetcher"));
+  if (request.pin.registry.empty() || request.pin.version.empty())
+    return fail(detail::make_diagnostic(
+        ErrorCode::invalid_input,
+        "registry dependency without base url or version: " + request.name,
+        "declare the registry base url and the resolved version"));
+  if (!request.pin.digest)
+    return fail(detail::make_diagnostic(
+        ErrorCode::invalid_input,
+        "registry dependency without a declared artifact digest: " +
+            request.name,
+        "declare the artifact digest; fetches verify before trusting"));
+
+  // Staging root for this operation (removed on failure, kept on success
+  // until the G3 store takes over). The pid prefix scopes cleanup to the
+  // fetching process.
+  const std::string pattern =
+      (std::filesystem::temp_directory_path() /
+       ("cap-registry-fetch-" + std::to_string(::getpid()) + "-XXXXXX"))
+          .string();
+  std::vector<char> buffer(pattern.begin(), pattern.end());
+  buffer.push_back('\0');
+  char *made = ::mkdtemp(buffer.data());
+  if (made == nullptr) {
+    const int error = errno;
+    return fail(detail::make_diagnostic(
+        ErrorCode::transient_io,
+        std::string("staging directory: ") + std::strerror(error),
+        "check the temporary directory"));
+  }
+
+  auto operation = std::make_shared<detail::RegistryOperation>();
+  std::string base = request.pin.registry;
+  while (base.size() > 1 && base.back() == '/')
+    base.pop_back();
+  operation->url =
+      base + "/" + request.name + "/" + request.pin.version + "/artifact";
+  operation->work_dir = made;
+  operation->artifact_path = std::string(made) + "/artifact";
+  operation->digest = *request.pin.digest;
+
+  // Start the driver: it runs until the process await parks.
+  detail::FetchTask task = detail::registry_driver(
+      operation, session, *runner_, *fs_, curl_, stop);
   task.handle.resume();
   session->driver = std::make_shared<detail::FetchTask>(std::move(task));
 
