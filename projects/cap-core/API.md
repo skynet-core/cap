@@ -19,6 +19,10 @@
 | `SystemClock` | adapter | `IClock` over `std::chrono::steady_clock` |
 | `ILogger` | interface | `emit(Diagnostic)` |
 | `CaptureLogger` | adapter | deterministic in-memory `ILogger` sink; `lines()` |
+| `SpscRing<T, Capacity>` | value (planned G1) | `try_push(T&&), try_pop(T&)`; bounded single-producer/single-consumer ring — see CONTRACTS.md |
+| `AtomicState` | value (planned G1) | `transition(expected, desired), load()`; CAS state machine with documented ordering |
+| `EventFlag` | value (planned G1) | sticky sequence counter + single-slot coroutine park/unpark handoff — see CONTRACTS.md |
+| `IProcessRunner::run_async` | interface method (planned G1) | awaitable `Result<ProcessResult>` over non-blocking pidfd/epoll waiting with process-group cancellation |
 
 ## Implementation status
 
@@ -54,7 +58,7 @@ No shell interpolation; atomic writes; no hidden global state.
 
 - **Unit / property tests:** process quoting, symlink traversal, atomic write interruption, cancellation, UTF-8 paths.
 - **Benchmarks:** process spawn latency, hashing throughput.
-- **Coverage:** >=85% line, >=75% branch where available; >=95% line for critical algorithms.
+- **Coverage:** release gate per [docs/QUALITY.md](../../docs/QUALITY.md) and [GOAL-linux-pm-release.md](../../docs/GOAL-linux-pm-release.md): >=95% line and >=95% branch for every production module on the exact candidate; >=95% line remains mandatory for critical algorithms.
 - **Profiling:** capture baseline, flamegraph or equivalent sample evidence, and regression comparison for hot paths.
 - **Sanitizers:** ASan/UBSan, TSan for concurrency, MSan on supported instrumented toolchain; document unsupported combinations.
 - **SOLID review:** explain each new public type responsibility, interface segregation, and substitution tests.

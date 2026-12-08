@@ -49,3 +49,24 @@ See [API.md](API.md). Every type there requires a public contract and verificati
 
 ## v1.4 normative additions
 Process cancellation must terminate descendant processes where supported; report unsupported capabilities. Isolation adapters must fail strict mode rather than silently downgrade; redact sensitive environment values.
+
+## Lock-free concurrency contracts (ADR-0027, goal G1)
+
+Production sources in this module — and every cap production source — are lock-free. The banned-symbol list, the enforcement seam (`tools/checks/no-blocking-sync.sh`, wired into `make check`) and the reclamation rules are defined by [ADR-0027](../../docs/ADR/0027-lock-free-coroutine-concurrency.md); tests, fixtures and benchmark harnesses are excluded by path, never by suppression. All shared state is synchronized with `std::atomics`; every shared atomic documents its memory ordering and its reason in source per [API-DESIGN-RULES](../../docs/API-DESIGN-RULES.md#source-documentation).
+
+### `cap.core.sync` module (planned, G1; not yet implemented)
+
+Bounded, lifetime-owned primitives only; G1 introduces no dynamic reclamation.
+
+- `SpscRing<T, Capacity>`: fixed-capacity (power of two) single-producer/single-consumer ring; slots are ring-owned storage, values move in and out. `try_push` (producer thread only) and `try_pop` (consumer thread only) never block and return `false` when full/empty. The write index is release-stored after the slot payload is written; the read index is acquire-loaded before the slot payload is read. Multiple producers or consumers are outside the contract (API-level, not runtime-checked).
+- `AtomicState`: CAS-protected state machine over caller-defined `uint32_t` states (for example the action lifecycle pending → running → succeeded/failed/cancelled). `transition(expected, desired)` is a compare-exchange with acquire-release ordering; `load()` is acquire. Data published by a transition is ordered by the acq_rel CAS; consumers acquire-load the state before reading data published with it.
+- `EventFlag`: single-slot coroutine park/unpark handoff with a sticky sequence counter. At most one waiter is parked at a time; additional notifications are absorbed by the sequence counter. The park side publishes its handle and rechecks the sequence with seq_cst; the notify side increments the sequence and exchanges the handle slot with seq_cst, so exactly one side resumes the waiter — no lost wakeup and no double resume. The protocol and its race argument are documented in source; TSan and contention stress tests are required before any consumer depends on it.
+- Reclamation policy: the G1 primitives own fixed storage and present no ABA or use-after-free surface. Pooled or arena-backed designs (G3 cache/scheduler work) require reviewed reclamation, stress tests and documented reclamation-latency bounds per ADR-0027.
+
+### Awaitable process contract (planned, G1; not yet implemented)
+
+- `IProcessRunner::run_async(ProcessSpec, StopToken)` returns a C++20 coroutine awaitable yielding `Result<ProcessResult>`. Completion waiting is non-blocking (pidfd + epoll on Linux per [ADR-0026](../../docs/ADR/0026-posix-process-portability.md)); scheduler and worker threads never block on child completion.
+- The child runs in its own process group; timeout or stop requests terminate the whole group (v1.4 normative addition) and then reap it. `ProcessResult` gains a documented additive `cancelled` flag; golden fixtures are updated with the contract.
+- Argument/environment validation, exec preparation and stream-capture semantics are shared with the synchronous `run` contract — no duplicated logic. The synchronous entry point remains for stage-0 bootstrap and composition boundaries (ADR-0027 scope exception).
+- Awaitable filesystem adapters are sequenced with the first real asynchronous consumers (fetch in G2, cache in G3): until then, build-path file I/O happens inside planned actions executed through the awaitable process contract. This reading of ADR-0027's "filesystem work on build/fetch hot paths" is recorded here for owner confirmation; no requirement is waived.
+

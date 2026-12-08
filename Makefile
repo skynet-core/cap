@@ -444,6 +444,7 @@ test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-
 	@printf 'test: all local suites passed\n'
 
 check: test
+	@sh tools/checks/no-blocking-sync.sh
 	@printf 'check: local tests complete. Sanitizer/coverage jobs today cover cap-core only (make sanitize, make core-coverage); whole-module extension is pending under GOAL-linux-pm-release.md G1+.\n'
 
 bench: bench-core bench-parser
