@@ -1,14 +1,23 @@
-"""Exercise the planner-produced database with GCC and clangd."""
+"""Exercise the planner-produced database with GCC and clangd.
+
+Tool paths default to the pinned development host. Override them with
+CAP_TEST_CXX / CAP_TEST_CLANGD on other hosts; the local verification
+runner (make test-compdb) does so. The expected commands embed the same
+compiler path the generator receives, so the comparison stays exact.
+"""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "fixtures/workspace"
-GXX = "/home/linuxbrew/.linuxbrew/bin/g++-16"
-CLANGD = "/home/linuxbrew/.linuxbrew/bin/clangd"
+GXX = os.environ.get("CAP_TEST_CXX", "/home/linuxbrew/.linuxbrew/bin/g++-16")
+CLANGD = os.environ.get(
+    "CAP_TEST_CLANGD", "/home/linuxbrew/.linuxbrew/bin/clangd"
+)
 
 
 def main():

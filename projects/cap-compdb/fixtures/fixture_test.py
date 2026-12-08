@@ -1,7 +1,15 @@
-"""Run the hand-authored reference commands, not an CAP build."""
+"""Run the hand-authored reference commands, not an CAP build.
+
+Tool paths default to the pinned development host. Override them with
+CAP_TEST_CXX / CAP_TEST_AR on other hosts; the local verification runner
+(make test-compdb) does so. The reference database embeds the default
+compiler path and is projected onto the active compiler so the executed
+commands and the expected commands stay identical.
+"""
 
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,8 +18,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE / "workspace"
-GXX = "/home/linuxbrew/.linuxbrew/bin/g++-16"
-AR = "/home/linuxbrew/.linuxbrew/bin/gcc-ar-16"
+GXX = os.environ.get("CAP_TEST_CXX", "/home/linuxbrew/.linuxbrew/bin/g++-16")
+AR = os.environ.get(
+    "CAP_TEST_AR", "/home/linuxbrew/.linuxbrew/bin/gcc-ar-16"
+)
+DEFAULT_GXX = "/home/linuxbrew/.linuxbrew/bin/g++-16"
 
 
 def run(args, cwd):
@@ -61,7 +72,7 @@ def main():
         reference = (HERE / "reference.json").read_text()
         reference = reference.replace("@ROOT@", str(ROOT)).replace(
             "@BUILD@", str(build)
-        )
+        ).replace(DEFAULT_GXX, GXX)
         expected = json.loads(reference)
         files = [str(ROOT / "lib" / lib["lib"]["sources"][0])]
         files += [str(ROOT / "app" / s) for s in selected(sources, "linux", True)]

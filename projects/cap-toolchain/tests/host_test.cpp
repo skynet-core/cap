@@ -53,9 +53,14 @@ cap::core::Result<cap::core::ProcessResult> exited(int code,
 } // namespace
 
 /// Exercise host probing contracts and run the explicit local GCC smoke.
+/// @param[in] argc int — Argument count; either one (the pinned development
+/// host toolchain is probed) or four.
+/// @param[in] argv char** — When argc == 4, elements 1, 2 and 3 name the cc,
+/// cxx and ar paths of the real toolchain to probe; other hosts (for
+/// example the local verification runner) pass them explicitly.
 /// @return int — Zero when all assertions pass; assertion failure terminates.
 /// @throws std::exception — Test setup and local process operations may throw.
-int main() {
+int main(int argc, char **argv) {
   Runner runner;
   runner.replies = {success("x86_64-pc-linux-gnu\n"),
                     success("x86_64-pc-linux-gnu\n"), success("GNU ar\n")};
@@ -130,8 +135,11 @@ int main() {
 
   cap::core::LocalProcessRunner local;
   const cap::toolchain::HostTools local_tools{
-      "/home/linuxbrew/.linuxbrew/bin/gcc-16",
-      "/home/linuxbrew/.linuxbrew/bin/g++-16", "/usr/bin/ar"};
+      argc == 4 ? std::string(argv[1])
+                : "/home/linuxbrew/.linuxbrew/bin/gcc-16",
+      argc == 4 ? std::string(argv[2])
+                : "/home/linuxbrew/.linuxbrew/bin/g++-16",
+      argc == 4 ? std::string(argv[3]) : "/usr/bin/ar"};
   auto real = cap::toolchain::probe_host_toolchain(local_tools, local);
   assert(real && real->host_triple == "x86_64-pc-linux-gnu");
 }

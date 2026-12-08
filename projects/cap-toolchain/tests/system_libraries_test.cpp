@@ -37,21 +37,23 @@ struct Runner final : cap::core::IProcessRunner {
 auto success(std::string output) {
   return cap::core::ProcessResult{0, std::move(output), {}, false};
 }
-/// Fixed explicit host tools and supported target for resolver tests.
-const cap::toolchain::HostToolchain host{
-    {"/home/linuxbrew/.linuxbrew/bin/gcc-16",
-     "/home/linuxbrew/.linuxbrew/bin/g++-16", "/usr/bin/ar"},
-    "x86_64-pc-linux-gnu"};
 } // namespace
 
 /// Test SDK resolution, ordered duplicate operands, errors, and a real link.
-/// @param[in] argc int — Process argument count; test requires exactly two.
-/// @param[in] argv char** — Process arguments; argv[1] is the output executable
-///            path used by the real-link check.
+/// @param[in] argc int — Process argument count; must be exactly five.
+/// @param[in] argv char** — Process arguments; elements 1, 2 and 3 name the
+/// absolute cc, cxx and ar paths of the real toolchain probed for the
+/// real-link check, and element 4 names the output executable path used by
+/// that check. The local verification runner passes them explicitly.
 /// @return int — Zero when assertions pass; assertion failure terminates.
 /// @throws std::exception — Test setup and local process operations may throw.
 int main(int argc, char **argv) {
   using cap::toolchain::resolve_system_libraries;
+  assert(argc == 5);
+  /// Explicit host tools; the x86-64 Linux triple is this release's
+  /// qualification scope (GOAL-linux-pm-release.md).
+  const cap::toolchain::HostToolchain host{
+      {argv[1], argv[2], argv[3]}, "x86_64-pc-linux-gnu"};
   static_assert(std::is_same_v<decltype(resolve_system_libraries(
                                    host, {}, std::declval<const Runner &>())),
                                cap::core::Result<std::vector<std::string>>>);
@@ -115,7 +117,6 @@ int main(int argc, char **argv) {
   auto failure = resolve_system_libraries(host, {"x"}, failed);
   assert(!failure && failure.error().code == error.code);
 
-  assert(argc == 2);
   cap::core::LocalProcessRunner local;
   auto probed = cap::toolchain::probe_host_toolchain(host.tools, local);
   assert(probed);
@@ -133,7 +134,7 @@ int main(int argc, char **argv) {
                   "none",
                   (*real)[0],
                   "-o",
-                  argv[1]};
+                  argv[4]};
   compile.env_allowlist = {"PATH"};
   for (char c : source)
     compile.stdin_bytes.push_back(static_cast<std::byte>(c));
@@ -141,7 +142,7 @@ int main(int argc, char **argv) {
   auto linked = local.run(compile);
   assert(linked && !linked->timed_out && linked->exit_code == 0);
   cap::core::ProcessSpec execute;
-  execute.argv = {argv[1]};
+  execute.argv = {argv[4]};
   execute.timeout = std::chrono::seconds(10);
   auto ran = local.run(execute);
   assert(ran && !ran->timed_out && ran->exit_code == 0);
