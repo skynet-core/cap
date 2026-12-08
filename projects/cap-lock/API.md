@@ -2,12 +2,17 @@
 
 **Purpose:** Deterministic TOML dependency/toolchain/plugin locks.
 
-**Status:** proposed interfaces. No signatures below should be considered an implemented or ABI-stable API.
+**Status:** proposed interfaces, except the G2 writer slice (`cap.lock.local`:
+`LocalLockPackage`, `render_local_lock`) frozen by the ported
+[ADR-0020](../../docs/ADR/0020-workspace-lock-v1.md). No signatures below
+should be considered an implemented or ABI-stable API.
 
 ## Component and class inventory
 
 | Type | Kind | Planned methods / fields |
 |---|---|---|
+| `LocalLockPackage` | value (frozen G2 writer slice) | `name, version, workspace_relative_path, manifest_digest, dependencies` — one row per validated workspace member; see ADR-0020 |
+| `render_local_lock` | function (frozen G2 writer slice) | canonical workspace-local `cap.lock` v1 TOML writer; pure, borrow-in/owned-out, concurrent-safe; see ADR-0020 |
 | `LockModel` | value | `schema_version, packages, edges, checksums` |
 | `LockReader` | service | `read(path)->Result<LockModel>` |
 | `LockWriter` | service | `write_atomic(lock,path)` |

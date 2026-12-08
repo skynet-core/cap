@@ -15,6 +15,24 @@ Responsibility: TOML lockfiles and frozen mode. Define narrow request/result int
 ## Module-specific invariant
 Stable ordering; atomic rewrite; --locked rejects edits; --frozen forbids network; toolchain separate lock.
 
+## Frozen writer slice (ADR-0020 ported 2026-12-08, goal G2)
+The first implemented slice is the pure named module `cap.lock.local`
+(C++20 named modules compiled in C++26 mode): a canonical workspace-local
+`cap.lock` v1 writer with no filesystem, process, network, reader,
+resolution, CLI, install, toolchain/plugin-lock or bootstrap
+responsibilities. Its exported surface is `cap::lock::LocalLockPackage`
+and `cap::lock::render_local_lock(workspace_manifest_digest,
+mixed_root_name, packages)`: inputs are borrowed synchronously and must
+remain unchanged until return; the result is owned canonical TOML or
+`invalid_input`; only `std::bad_alloc` and `std::length_error` may escape;
+independent calls run concurrently with no shared state. The exact schema
+wording, identity spelling, byte rules, validation limits and negative
+cases are normatively specified by
+[ADR-0020](../../docs/ADR/0020-workspace-lock-v1.md); this module
+implements exactly that slice. Reader, projector, resolver and CLI
+consumers remain specification until their own frozen slices.
+
+
 ## Contract tests
 Round trip, lock merge, concurrent writes, source replacement, frozen missing cache.
 
