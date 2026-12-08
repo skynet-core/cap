@@ -287,3 +287,47 @@ std::atomics).
   only through the scheduler test): valid graphs, order preservation,
   and every documented rejection class including cycles and duplicate
   producers.
+
+## Frozen G3 slice — resource scheduler, ADR-0027 adaptation (2026-12-08)
+
+Ported 2026-12-08 from the M2 reference (`amp.build.scheduler` on
+`work/stage2-sdk-review-candidate`) into `cap.build.scheduler`
+(scheduler.cppm). The M2 interface and semantics are re-verified and
+carried over unchanged; the M2 worker design (one mutex + condition
+variable shared by all workers) is a banned-symbol violation under
+ADR-0027 and is re-expressed over std::atomics.
+
+- Interface (unchanged from M2): `ScheduleLimits{cpu_weight,
+  memory_bytes, compile_jobs, archive_jobs, link_jobs}` (positive
+  capacities; zero limits or an action exceeding a capacity is
+  invalid_input); `IActionExecutor::execute(action, stop) -> Status`
+  (concurrent injected executor, validates private outputs);
+  `ScheduledActionState{succeeded, failed, cancelled, blocked}`;
+  `ScheduledActionResult{state, diagnostic}`; `ScheduleReport{actions,
+  peak_cpu_weight, peak_memory_bytes}`;
+  `execute_plan(plan, limits, executor, stop) -> Result<ScheduleReport>`.
+- Semantics (unchanged from M2): admission respects per-kind capacities
+  and the cpu/memory budgets; peaks are high-water marks of admitted
+  totals; the first executor failure, cancellation diagnostic or
+  callback exception halts admissions (in-flight actions run to
+  completion); unstarted nodes report cancelled after a cancellation
+  halt; callback exceptions are captured per node and the lowest-indexed
+  one is rethrown after all workers join; a stop requested before the
+  run cancels every node without starting any.
+- ADR-0027 adaptation: one scheduler thread owns every admission,
+  reaping and report decision (the M2 locked worker-loop logic becomes
+  single-threaded code); worker threads coordinate through per-slot
+  std::atomics — the scheduler writes the node index and stores the
+  slot state admitted (release); the worker executes and stores the
+  status/exception and the finished state (release); the scheduler
+  acquires the finished state and reclaims the slot. Idle waiting is
+  yield-with-backoff spins on the atomic states (no condition
+  variables); shutdown is a terminal slot state. Memory orderings are
+  documented at each site. Shortcut: spin waits burn CPU where M2 slept
+  — recorded; revisit if the scheduler benchmark regresses (the G3
+  benchmark records this design's admission latency).
+- Tests: the M2 scheduler_test is ported (its fake executor's
+  gate synchronization is test-only — the production scan excludes
+  tests): empty plan, serial chains, capacity budgets (cpu/memory/
+  per-kind), peaks, failure halt, cancellation, exception rethrow,
+  diamond and dependent-order behavior.
