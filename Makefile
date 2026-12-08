@@ -140,7 +140,7 @@ bootstrap-dev:
 	    projects/cap-manifest/manifest.cppm projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
 	    projects/cap-workspace/dependencies.cppm projects/cap-lock/lock_local.cppm projects/cap-lock/project.cppm \
 	    projects/cap-resolver/resolver.cppm projects/cap-cache/local_store.cppm projects/cap-sources/sources.cppm projects/cap-sources/coordinator.cppm \
-	    projects/cap-build/actions.cppm projects/cap-build/modules.cppm projects/cap-build/native_binary.cppm \
+	    projects/cap-build/actions.cppm projects/cap-build/modules.cppm projects/cap-build/plan.cppm projects/cap-build/scheduler.cppm projects/cap-build/depfile.cppm projects/cap-build/native_binary.cppm \
 	    projects/cap-compdb/src/compdb.cppm projects/cap-toolchain/host.cppm \
 	    projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/standalone.cppm; do \
 	    obj=$$(echo "$${src}" | sed 's|/|__|g'); obj=$${obj%.cppm}.o; \
@@ -318,8 +318,8 @@ CAP_TEST_MODULES := \
   projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
   projects/cap-workspace/dependencies.cppm projects/cap-lock/project.cppm projects/cap-toolchain/host.cppm \
   projects/cap-build/actions.cppm projects/cap-build/modules.cppm \
-  projects/cap-build/native_binary.cppm projects/cap-build/depfile.cppm \
-  projects/cap-build/plan.cppm projects/cap-build/scheduler.cppm \
+  projects/cap-build/depfile.cppm projects/cap-build/plan.cppm \
+  projects/cap-build/scheduler.cppm projects/cap-build/native_binary.cppm \
   projects/cap-compdb/src/compdb.cppm \
   projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm \
   projects/cap-cli/pipeline.cppm projects/cap-cli/standalone.cppm
