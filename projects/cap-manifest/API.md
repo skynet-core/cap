@@ -17,7 +17,14 @@ the call. The value types own all strings and vectors:
 * `Library`: name, type (default `static`), sources, headers,
   public_include_dirs, system_libraries.
 * `Workspace`: members, default_members, exclude, optional resolver.
-* `PathDependency`: name and path.
+* `DependencyKind`: `Path, Git, Registry` — the manifest source kinds
+  (frozen 2026-12-08, G3 plan-wiring groundwork; workspace membership is
+  resolved downstream, not declared per dependency).
+* `Dependency`: name, kind, path (Path), git_url + git_rev (Git),
+  registry + version requirement (Registry); values preserved verbatim.
+  Replaces the former path-only `PathDependency` (the inline-table
+  grammar is frozen in CONTRACTS.md: exactly one kind per table, fixed
+  key order, non-empty values).
 * `Manifest`: optional package, library and workspace; language; ordered bins
   and dependencies.
 

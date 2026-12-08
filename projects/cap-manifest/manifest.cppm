@@ -53,10 +53,36 @@ struct Workspace {
   /// Optional resolver spelling, retained without interpretation.
   std::optional<std::string> resolver;
 };
-/// A named local path dependency, in manifest declaration order.
-struct PathDependency {
-  /// Dependency name and declared relative path, preserved verbatim.
-  std::string name, path;
+/// Dependency source kind (manifest declaration; frozen G3 slice, see
+/// CONTRACTS.md grammar). Workspace membership is resolved downstream,
+/// not declared per dependency.
+enum class DependencyKind {
+  /// Declared workspace-relative path.
+  Path,
+  /// Git url + declared rev.
+  Git,
+  /// Registry name + SemVer requirement.
+  Registry,
+};
+
+/// A named dependency, in manifest declaration order. Values are
+/// preserved verbatim; requirement/url/registry validation is the
+/// resolver/fetch layers' job, not the parser's.
+struct Dependency {
+  /// Dependency name.
+  std::string name;
+  /// Source kind (exactly one per inline table).
+  DependencyKind kind = DependencyKind::Path;
+  /// Declared relative path (Path), preserved verbatim.
+  std::string path;
+  /// Git url (Git), preserved verbatim.
+  std::string git_url;
+  /// Declared git rev (Git), preserved verbatim.
+  std::string git_rev;
+  /// Registry name (Registry), preserved verbatim.
+  std::string registry;
+  /// SemVer requirement (Registry), preserved verbatim.
+  std::string version;
 };
 /// Fully owned result of parsing the supported manifest subset.
 struct Manifest {
@@ -70,8 +96,8 @@ struct Manifest {
   std::optional<Workspace> workspace;
   /// Binary targets in source declaration order.
   std::vector<Binary> bins;
-  /// Local path dependencies in source declaration order.
-  std::vector<PathDependency> dependencies;
+  /// Dependencies in source declaration order.
+  std::vector<Dependency> dependencies;
 };
 /// Parses manifest bytes without filesystem or process access.
 /// @param[in] bytes std::string_view — Borrowed manifest text, valid for this
@@ -450,17 +476,59 @@ class Reader {
       name(k);
       expect('{');
       space();
-      if (key() != "path")
-        fail("expected dependency path");
+      const std::string kind_key = key();
       space();
       expect('=');
       space();
-      auto path = string();
-      space();
-      expect('}');
-      if (path.empty())
-        fail("empty dependency path");
-      result.dependencies.push_back({std::move(k), std::move(path)});
+      Dependency dep;
+      dep.name = k;
+      if (kind_key == "path") {
+        dep.kind = DependencyKind::Path;
+        dep.path = string();
+        if (dep.path.empty())
+          fail("empty dependency path");
+        space();
+        expect('}');
+      } else if (kind_key == "git") {
+        dep.kind = DependencyKind::Git;
+        dep.git_url = string();
+        if (dep.git_url.empty())
+          fail("empty dependency git url");
+        space();
+        expect(',');
+        space();
+        if (key() != "rev")
+          fail("expected dependency rev");
+        space();
+        expect('=');
+        space();
+        dep.git_rev = string();
+        if (dep.git_rev.empty())
+          fail("empty dependency rev");
+        space();
+        expect('}');
+      } else if (kind_key == "registry") {
+        dep.kind = DependencyKind::Registry;
+        dep.registry = string();
+        if (dep.registry.empty())
+          fail("empty dependency registry");
+        space();
+        expect(',');
+        space();
+        if (key() != "version")
+          fail("expected dependency version");
+        space();
+        expect('=');
+        space();
+        dep.version = string();
+        if (dep.version.empty())
+          fail("empty dependency version requirement");
+        space();
+        expect('}');
+      } else {
+        fail("expected dependency path, git or registry");
+      }
+      result.dependencies.push_back(std::move(dep));
     } else if (section == "lib") {
       auto &l = *result.library;
       if (k == "name")

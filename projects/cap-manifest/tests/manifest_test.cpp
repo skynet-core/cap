@@ -1,4 +1,6 @@
 #include <cassert>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -82,6 +84,61 @@ int main(int argc, char **argv) {
          app->bins[0].entry == "src space/first.cpp");
   assert(app->dependencies.size() == 1 &&
          app->dependencies[0].path == "../lib");
+  // Dependency source kinds (frozen G3 slice): path (above), git and
+  // registry inline tables; values preserved verbatim; exactly one kind
+  // per table with its fixed key set.
+  {
+    auto kinds = parse_manifest(
+        "manifest-version=1\n[package]\nname=\"pkg\"\nversion=\"1\"\n"
+        "[dependencies]\n"
+        "pathdep={path=\"../a\"}\n"
+        "gitdep={git=\"https://example.invalid/repo.git\",rev=\"v1.0\"}\n"
+        "regdep={registry=\"fixture-registry\",version=\"^1.0\"}\n",
+        "kinds");
+    if (!kinds) {
+      std::fprintf(stderr, "dependency kinds manifest rejected: %s\n",
+                   kinds.error().message.c_str());
+      std::abort();
+    }
+    assert(kinds->dependencies.size() == 3);
+    assert(kinds->dependencies[0].kind ==
+           cap::manifest::DependencyKind::Path);
+    assert(kinds->dependencies[0].path == "../a");
+    assert(kinds->dependencies[1].kind ==
+           cap::manifest::DependencyKind::Git);
+    assert(kinds->dependencies[1].git_url ==
+           "https://example.invalid/repo.git");
+    assert(kinds->dependencies[1].git_rev == "v1.0");
+    assert(kinds->dependencies[2].kind ==
+           cap::manifest::DependencyKind::Registry);
+    assert(kinds->dependencies[2].registry == "fixture-registry");
+    assert(kinds->dependencies[2].version == "^1.0");
+  }
+  // Malformed kind tables fail closed with source spans.
+  for (std::string_view bad :
+       {"gitdep={git=\"u\"}",
+        "gitdep={git=\"\",rev=\"v\"}",
+        "gitdep={git=\"u\",rev=\"\"}",
+        "gitdep={rev=\"v\",git=\"u\"}",
+        "gitdep={git=\"u\",foo=\"v\"}",
+        "gitdep={git=\"u\",rev=\"v\",path=\"p\"}",
+        "gitdep={git=\"u\",rev=\"v\",}",
+        "regdep={registry=\"r\"}",
+        "regdep={registry=\"\",version=\"^1\"}",
+        "regdep={registry=\"r\",foo=\"v\"}",
+        "regdep={registry=\"r\",version=\"\"}",
+        "regdep={version=\"^1\",registry=\"r\"}",
+        "foo={foo=\"bar\"}",
+        "pathdep={path=\"\"}",
+        "pathdep={path=\"p\",git=\"u\"}"}) {
+    auto result = parse_manifest(
+        std::string("manifest-version=1\n[package]\nname=\"pkg\"\nversion="
+                    "\"1\"\n[dependencies]\n") +
+            std::string(bad),
+        "kinds-bad");
+    assert(!result && result.error().span.file == "kinds-bad" &&
+           result.error().span.line > 0 && result.error().span.column > 0);
+  }
   auto one =
       parse_manifest("manifest-version=1\n[package]\nname=\"demo\"\nversion="
                      "\"1\"\n[[bin]]\nname=\"app\"\nentry=\"a.cpp\"\nsystem-"

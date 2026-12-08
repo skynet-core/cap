@@ -49,6 +49,18 @@ std::string package(const std::string &name, const std::string &extra = "") {
 /// process.
 /// @throws Any exception escaping filesystem, workspace, or resolver
 /// operations.
+/// Builds a Path-kind manifest dependency fixture (the G3 dependency
+/// model keeps the kind explicit; workspace fixtures use Path).
+/// @param[in] name Dependency name.
+/// @param[in] path Declared relative path.
+/// @return manifest::Dependency Path-kind dependency fixture.
+manifest::Dependency path_dependency(std::string name, std::string path) {
+  manifest::Dependency dep;
+  dep.name = std::move(name);
+  dep.path = std::move(path);
+  return dep;
+}
+
 int main(int argc, char **argv) {
   assert(argc == 3);
   core::LocalFileSystem io;
@@ -111,7 +123,8 @@ int main(int argc, char **argv) {
   changed.members[0].manifest.bins[0].depends_on = {"a", "a"};
   assert(!resolve(changed, {changed.members[0]}));
   changed = *ws;
-  changed.members[3].manifest.dependencies.push_back({"a", "../a"});
+  changed.members[3].manifest.dependencies.push_back(
+      path_dependency("a", "../a"));
   assert(!resolve(changed, {changed.members[4]}));
   changed = *ws;
   changed.members[0].manifest.dependencies[0].path = "../missing";
@@ -127,7 +140,8 @@ int main(int argc, char **argv) {
   changed.members[2].manifest.library->type = "shared";
   assert(!resolve(changed, {changed.members[0]}));
   changed = *ws;
-  changed.members[0].manifest.dependencies.push_back({"a", "../a"});
+  changed.members[0].manifest.dependencies.push_back(
+      path_dependency("a", "../a"));
   assert(!resolve(changed, {changed.members[0]}));
   changed = *ws;
   changed.members[0].manifest.dependencies[0].path = "";

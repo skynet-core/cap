@@ -143,7 +143,7 @@ Result<std::string> project_workspace_lock(const cap::core::IFileSystem &fs,
     row.version = member.manifest.package->version;
     row.workspace_relative_path = std::move(relative);
     row.manifest_digest = manifest_digest;
-    for (const cap::manifest::PathDependency &dependency :
+    for (const cap::manifest::Dependency &dependency :
          member.manifest.dependencies)
       row.dependencies.push_back(dependency.name);
     rows.push_back(std::move(row));

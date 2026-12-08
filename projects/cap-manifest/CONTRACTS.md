@@ -52,7 +52,12 @@ later workspace/source validation.
 Only this TOML subset is accepted: bare ASCII keys, double-quoted single-line
 strings with `\"`, `\\`, `\n`, `\r`, `\t`, `\b`, `\f` escapes, booleans,
 the integer `1`, string arrays (including multiline, comments and trailing
-comma), and dependency inline tables containing exactly one `path` string.
+comma), and dependency inline tables containing exactly one source kind:
+`path` alone, `git` followed by `rev`, or `registry` followed by `version`
+(fixed key order per kind, comma-separated; all values non-empty strings
+preserved verbatim — SemVer requirement validity, git url/rev resolution
+and registry name resolution are the resolver/fetch layers' jobs, not the
+parser's).
 Whitespace is space or tab, with LF or CRLF line endings; comments start with
 `#` outside strings. Table headers are `[package]`, `[language]`, `[workspace]`,
 `[dependencies]`, `[lib]`, and repeated `[[bin]]`. The only root key is
@@ -66,7 +71,9 @@ are retained verbatim, not interpreted as safe filesystem paths. No other TOML
 forms are supported. Unsupported schemas and malformed input are errors.
 In particular, literal or multiline strings, Unicode escapes, dotted or quoted
 keys, nested tables, numbers other than the schema integer, inline tables
-other than dependency paths, and bare CR line endings are unsupported.
+other than the three dependency kinds (including missing kind keys, unknown
+kind keys, duplicate kind keys and empty values), and bare CR line endings
+are unsupported.
 `[language]`, `[dependencies]`, `[lib]` and `[[bin]]` require a `[package]`
 somewhere in the document; a virtual workspace may not contain them. Table
 order does not affect this rule. A package and workspace may coexist.
