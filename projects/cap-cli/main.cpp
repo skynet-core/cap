@@ -1,12 +1,25 @@
+#include <csignal>
 #include <iostream>
 #include <span>
 #include <string_view>
 #include <vector>
 
 import cap.core.diagnostic;
+import cap.core.stop_token;
 import cap.cli.standalone;
 import cap.cli.test_command;
 import cap.cli.install_command;
+
+namespace {
+/// The process-lifetime cancellation token for the build/install
+/// commands (CONTRACTS.md "Frozen G4 slice — parallel build and
+/// cancellation").
+cap::core::StopToken g_stop;
+/// Async-signal-safe handler: only the token's noexcept atomic store.
+/// @param[in] int — Signal number, unused.
+/// @return void — No value.
+void request_stop(int) noexcept { g_stop.request_stop(); }
+} // namespace
 
 /// Dispatch the build, test or install command and render help, paths or
 /// a diagnostic.
@@ -31,10 +44,12 @@ int main(int argc, char **argv) {
     return result->all_passed ? 0 : 1;
   }
   if (argc >= 2 && std::string_view(argv[1]) == "install") {
+    std::signal(SIGINT, request_stop);
+    std::signal(SIGTERM, request_stop);
     std::vector<std::string_view> args;
     for (int i = 2; i < argc; ++i)
       args.emplace_back(argv[i]);
-    auto result = cap::cli::run_install_command(args);
+    auto result = cap::cli::run_install_command(args, &g_stop);
     if (!result) {
       std::cerr << result.error().format() << '\n';
       return 1;
@@ -50,10 +65,12 @@ int main(int argc, char **argv) {
     std::cerr << error.format() << '\n';
     return 1;
   }
+  std::signal(SIGINT, request_stop);
+  std::signal(SIGTERM, request_stop);
   std::vector<std::string_view> args;
   for (int i = 2; i < argc; ++i)
     args.emplace_back(argv[i]);
-  auto result = cap::cli::run_standalone(args);
+  auto result = cap::cli::run_standalone(args, &g_stop);
   if (!result) {
     std::cerr << result.error().format() << '\n';
     return 1;

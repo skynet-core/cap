@@ -32,6 +32,7 @@ import cap.toolchain.host;
 import cap.build.actions;
 import cap.build.modules;
 import cap.build.native_binary;
+import cap.build.scheduler;
 import cap.compdb;
 import cap.cli.build_options;
 import cap.cli.pipeline;
@@ -74,7 +75,8 @@ struct StandaloneOutput {
 /// @throws std::length_error If a constructed value exceeds its maximum size.
 /// @throws std::exception If a dependency throws an untranslated exception.
 core::Result<StandaloneOutput>
-run_standalone(std::span<const std::string_view> args);
+run_standalone(std::span<const std::string_view> args,
+               const core::StopToken *stop = nullptr);
 } // namespace cap::cli
 
 namespace cap::cli {
@@ -379,8 +381,19 @@ execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
                 const toolchain::HostToolchain &host,
                 const core::IProcessRunner &runner,
                 const core::IFileSystem &filesystem,
-                const fs::path &cache_root) {
+                const fs::path &cache_root, const core::StopToken &stop,
+                const core::IAsyncProcessRunner &async_runner) {
   const std::string cache = cache_root.string();
+  // Parallel admission + cancellation (CONTRACTS.md "Frozen G4 slice —
+  // parallel build and cancellation"): the schedule carries the borrowed
+  // stop token; the native runners execute through the async runner view
+  // so a stop terminates the in-flight process group.
+  const std::size_t workers =
+      std::max<std::size_t>(1, std::thread::hardware_concurrency());
+  const build::ScheduleLimits limits{
+      workers, 8ULL << 30, workers, std::max<std::size_t>(1, workers / 2),
+      std::max<std::size_t>(1, workers / 2)};
+  const build::NativeSchedule schedule{limits, &stop};
   std::vector<build::Action> actions;
   std::map<std::size_t, build::ModuleMap> archives;
   for (const auto &item : prepared) {
@@ -406,7 +419,7 @@ execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
       auto result = build::run_native_archive(
           {directory.string(), host.tools.archiver, item.output,
            std::move(compiles), std::move(modules)},
-          runner, filesystem, regular, nullptr, &cache);
+          runner, filesystem, regular, &schedule, &cache, &async_runner);
       if (!result)
         return std::unexpected(result.error());
       actions.insert(actions.end(), result->compile_actions.begin(),
@@ -419,7 +432,8 @@ execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
           item.output,        std::move(compiles),
           item.links,         std::move(modules)};
       auto result = build::run_native_binary(request, runner, filesystem,
-                                             regular, nullptr, &cache);
+                                             regular, &schedule, &cache,
+                                             &async_runner);
       if (!result)
         return std::unexpected(result.error());
       actions.insert(actions.end(), result->compile_actions.begin(),
@@ -691,7 +705,8 @@ prepare_outputs(const BuildOptions &options_value,
 core::Result<void> stage_dependencies(const BuildContext &context_value,
                                       const BuildOptions &options,
                                       core::IFileSystem &filesystem,
-                                      const core::IAsyncProcessRunner &runner) {
+                                      const core::IAsyncProcessRunner &runner,
+                                      const core::StopToken &stop) {
   // Survey the declared kinds to gate the optional flags.
   bool needs_git = false, needs_index = false, needs_curl = false;
   for (const auto &member : context_value.loaded.members)
@@ -776,8 +791,8 @@ core::Result<void> stage_dependencies(const BuildContext &context_value,
 
     // Drive the awaitable to completion — the documented non-coroutine
     // poll (CONTRACTS.md frozen G2 slice); the fetchers' internal
-    // process timeouts bound the wait, with a generous CLI backstop.
-    cap::core::StopToken stop;
+    // process timeouts bound the wait, with a generous CLI backstop. A
+    // requested stop terminates the fetch process groups (G4 slice).
     auto awaitable = cap::sources::fetch_cached(*canonical_store, requests,
                                                 dispatch, filesystem, stop);
     const auto deadline =
@@ -806,7 +821,13 @@ core::Result<void> stage_dependencies(const BuildContext &context_value,
 } // namespace
 
 core::Result<StandaloneOutput>
-run_standalone(std::span<const std::string_view> args) {
+run_standalone(std::span<const std::string_view> args,
+               const core::StopToken *stop) {
+  // Cancellation (CONTRACTS.md "Frozen G4 slice — parallel build and
+  // cancellation"): the caller's token when supplied, else a local
+  // never-stop token.
+  core::StopToken local_stop;
+  const core::StopToken &stop_ref = stop != nullptr ? *stop : local_stop;
   auto options = parse_build_options(args);
   if (!options)
     return std::unexpected(options.error());
@@ -822,7 +843,7 @@ run_standalone(std::span<const std::string_view> args) {
       // The dependency pipeline stage (CONTRACTS.md "Standalone
       // refinement"): plan, fetch and lock before any build work.
       auto staged =
-          stage_dependencies(*context, *options, filesystem, runner);
+          stage_dependencies(*context, *options, filesystem, runner, stop_ref);
       if (!staged)
         return std::unexpected(staged.error());
     }
@@ -834,7 +855,7 @@ run_standalone(std::span<const std::string_view> args) {
       return std::unexpected(plan.error());
     auto actions = execute_targets(plan->targets, context->is_workspace,
                                    plan->host, runner, filesystem,
-                                   plan->cache_root);
+                                   plan->cache_root, stop_ref, runner);
     if (!actions)
       return std::unexpected(actions.error());
     auto db = publish_database(*actions, plan->invocation, filesystem);

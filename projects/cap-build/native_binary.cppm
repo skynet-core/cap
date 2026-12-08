@@ -12,6 +12,7 @@ module;
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -104,6 +105,10 @@ struct NativeArchiveResult {
 struct NativeSchedule {
   /// ScheduleLimits — Positive target-local admission capacities.
   ScheduleLimits limits{};
+  /// const cap::core::StopToken* — Optional borrowed cooperative stop
+  /// flag (CONTRACTS.md "Frozen G4 slice — build cancellation
+  /// plumbing"); null means never stop.
+  const cap::core::StopToken *stop = nullptr;
 };
 
 /// Requires an exclusive private cwd, absolute trusted driver and compatible,
@@ -137,7 +142,8 @@ cap::core::Result<NativeBinaryResult> run_native_binary(
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
     const NativeSchedule *schedule = nullptr,
-    const std::string *cache_root = nullptr);
+    const std::string *cache_root = nullptr,
+    const cap::core::IAsyncProcessRunner *async_runner = nullptr);
 
 /// Builds and verifies one static archive without reading or executing it.
 /// Requires an exclusive private cwd, absolute trusted archiver and
@@ -172,7 +178,8 @@ cap::core::Result<NativeArchiveResult> run_native_archive(
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
     const NativeSchedule *schedule = nullptr,
-    const std::string *cache_root = nullptr);
+    const std::string *cache_root = nullptr,
+    const cap::core::IAsyncProcessRunner *async_runner = nullptr);
 } // namespace cap::build
 
 namespace cap::build {
@@ -235,14 +242,37 @@ auto failure(ErrorCode code, std::string message) -> Diagnostic {
 /// @throws std::bad_alloc If the process spec or diagnostic cannot allocate.
 /// @throws std::length_error If the process spec or diagnostic overflows.
 /// @note Exceptions from the runner propagate unchanged.
-auto run_action(const Action &action, const cap::core::IProcessRunner &runner)
+auto run_action(const Action &action, const cap::core::IProcessRunner &runner,
+                const cap::core::StopToken &stop,
+                const cap::core::IAsyncProcessRunner *async = nullptr)
     -> cap::core::Result<cap::core::ProcessResult> {
+  // Cancellation plumbing (CONTRACTS.md "Frozen G4 slice — build
+  // cancellation plumbing"): a requested stop fails the action without
+  // spawning anything; with an async runner the action runs through
+  // run_async, whose stop terminates the child's whole process group.
+  if (stop.is_stop_requested())
+    return std::unexpected(failure(ErrorCode::cancellation,
+                                   action.arguments.front() + ": cancelled"));
   cap::core::ProcessSpec spec;
   spec.argv = action.arguments;
   spec.cwd = action.directory;
   spec.env_allowlist = {"PATH"};
   spec.timeout = std::chrono::minutes(2);
-  auto result = runner.run(spec);
+  cap::core::Result<cap::core::ProcessResult> result;
+  if (async != nullptr) {
+    // The documented non-coroutine poll (CONTRACTS.md frozen G2 slice):
+    // completion waiting never blocks the scheduler's worker slot beyond
+    // the action's own runtime.
+    auto awaitable = async->run_async(spec, stop);
+    while (!awaitable.await_ready())
+      std::this_thread::yield();
+    result = awaitable.await_resume();
+    if (result && result->cancelled)
+      return std::unexpected(failure(ErrorCode::cancellation,
+                                     action.arguments.front() + ": cancelled"));
+  } else {
+    result = runner.run(spec);
+  }
   if (!result)
     return result;
   if (result->timed_out || result->exit_code != 0) {
@@ -311,23 +341,24 @@ public:
       const cap::core::IProcessRunner &runner,
       const std::function<cap::core::Status(const std::string &)> &check,
       const cap::core::IFileSystem &filesystem,
-      const std::string *cache_root, const ActionIdentityContext &context)
+      const std::string *cache_root, const ActionIdentityContext &context,
+      const cap::core::IAsyncProcessRunner *async = nullptr)
       : runner_(runner), check_(check), filesystem_(filesystem),
-        cache_root_(cache_root), context_(context) {}
+        cache_root_(cache_root), context_(context), async_(async) {}
 
   /// Serves a verified cache hit or executes an action and verifies all
   /// declared outputs before releasing it.
   /// @param[in] action const Action& — Immutable planned action.
   /// @param[in] stop const cap::core::StopToken& — Borrowed cooperative
-  ///        stop; synchronous runs carry no cancellation plumbing yet
-  ///        (CONTRACTS.md scheduled native execution — deferred to the
-  ///        Fixture 7 slice).
+  ///        stop; a requested stop fails the action before launch, and
+  ///        with an async runner terminates the in-flight process group
+  ///        (CONTRACTS.md "Frozen G4 slice — build cancellation
+  ///        plumbing").
   /// @return cap::core::Status — Success or process/output/cache
   ///         diagnostic.
   /// @throws Any exception from the runner or verifier.
   cap::core::Status execute(const Action &action,
                             const cap::core::StopToken &stop) const override {
-    (void)stop;
     // Only compile actions are cached (CONTRACTS.md "Frozen G3 slice —
     // action identity + cache lookup"); the terminal always executes.
     // Module export compiles (object + BMI outputs) keep depfile
@@ -373,7 +404,7 @@ public:
         return {};
       }
     }
-    auto result = run_action(action, runner_);
+    auto result = run_action(action, runner_, stop, async_);
     if (!result)
       return std::unexpected(result.error());
     auto verified = verify_compile_outputs(action, check_);
@@ -427,6 +458,9 @@ private:
   const std::string *cache_root_;
   /// const ActionIdentityContext& — Borrowed frozen identity context.
   const ActionIdentityContext &context_;
+  /// const cap::core::IAsyncProcessRunner* — Optional borrowed async
+  /// runner; null keeps the synchronous execution path.
+  const cap::core::IAsyncProcessRunner *async_ = nullptr;
 };
 
 /// Converts \p s to its exact bytes (std::byte has no implicit char
@@ -879,7 +913,8 @@ auto run_native(
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
     const NativeSchedule *schedule = nullptr,
-    const std::string *cache_root = nullptr)
+    const std::string *cache_root = nullptr,
+    const cap::core::IAsyncProcessRunner *async_runner = nullptr)
     -> cap::core::Result<NativeExecutionResult> {
   if (!valid_path(directory) || !valid_path(tool) || directory.back() == '/' ||
       !valid_path(output) || !child_of(directory, output) || compiles.empty() ||
@@ -1089,18 +1124,19 @@ auto run_native(
   if (schedule != nullptr) {
     // Scheduled execution (CONTRACTS.md "Frozen G3 slice — scheduled
     // native execution"): freeze the module-order graph and run it
-    // under the admission limits. The local never-stopped token keeps
-    // the synchronous path's cancellation plumbing deferred (the
-    // scheduler's own stop checks stay exercised through the ported
-    // scheduler test).
+    // under the admission limits. The caller's stop token (when
+    // supplied, CONTRACTS.md "Frozen G4 slice — build cancellation
+    // plumbing") bounds the whole target.
     auto predecessors = compile_predecessors(*ordered, ordered_actions);
     auto plan =
         freeze_native_plan(ordered_actions, terminal, predecessors);
     if (!plan)
       return std::unexpected(plan.error());
-    const cap::core::StopToken stop;
+    cap::core::StopToken local_stop;
+    const cap::core::StopToken &stop =
+        schedule->stop != nullptr ? *schedule->stop : local_stop;
     NativeActionExecutor executor(runner, check_output, filesystem,
-                                  cache_root, identity_context);
+                                  cache_root, identity_context, async_runner);
     auto report = execute_plan(*plan, schedule->limits, executor, stop);
     if (!report)
       return std::unexpected(report.error());
@@ -1126,14 +1162,14 @@ auto run_native(
   // verification); with a null cache root it is the former
   // run_action + verify_compile_outputs loop.
   NativeActionExecutor executor(runner, check_output, filesystem, cache_root,
-                                identity_context);
+                                identity_context, async_runner);
   const cap::core::StopToken stop;
   for (const auto &action : ordered_actions) {
     auto status = executor.execute(action, stop);
     if (!status)
       return std::unexpected(status.error());
   }
-  auto result = run_action(terminal, runner);
+  auto result = run_action(terminal, runner, stop, async_runner);
   if (!result)
     return std::unexpected(result.error());
   auto checked = check_output(output);
@@ -1147,11 +1183,12 @@ cap::core::Result<NativeBinaryResult> run_native_binary(
     const NativeBinaryRequest &r, const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
-    const NativeSchedule *schedule, const std::string *cache_root) {
+    const NativeSchedule *schedule, const std::string *cache_root,
+    const cap::core::IAsyncProcessRunner *async_runner) {
   auto execution = run_native(
       r.directory, r.link_driver, r.executable, r.compiles, false,
       r.link_inputs, r.workspace_modules, runner, filesystem, check_output,
-      schedule, cache_root);
+      schedule, cache_root, async_runner);
   if (!execution)
     return std::unexpected(execution.error());
   return NativeBinaryResult{r.executable,
@@ -1162,11 +1199,12 @@ cap::core::Result<NativeArchiveResult> run_native_archive(
     const NativeArchiveRequest &r, const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
     const std::function<cap::core::Status(const std::string &)> &check_output,
-    const NativeSchedule *schedule, const std::string *cache_root) {
+    const NativeSchedule *schedule, const std::string *cache_root,
+    const cap::core::IAsyncProcessRunner *async_runner) {
   auto execution =
       run_native(r.directory, r.archiver, r.archive, r.compiles, true, {},
                  r.workspace_modules, runner, filesystem, check_output,
-                 schedule, cache_root);
+                 schedule, cache_root, async_runner);
   if (!execution)
     return std::unexpected(execution.error());
   return NativeArchiveResult{r.archive, std::move(execution->compile_actions),

@@ -24,6 +24,7 @@ export module cap.cli.install_command;
 import cap.core.diagnostic;
 import cap.core.digest;
 import cap.core.filesystem;
+import cap.core.stop_token;
 import cap.cli.standalone;
 
 export namespace cap::cli {
@@ -45,7 +46,8 @@ struct InstallCommandOutput {
 /// @throws std::length_error If owned storage exceeds its maximum size.
 /// @throws std::filesystem::filesystem_error If path operations throw.
 core::Result<InstallCommandOutput> run_install_command(
-    std::span<const std::string_view> args);
+    std::span<const std::string_view> args,
+    const core::StopToken *stop = nullptr);
 
 } // namespace cap::cli
 
@@ -63,7 +65,7 @@ core::Diagnostic install_invalid(std::string message) {
 } // namespace
 
 core::Result<InstallCommandOutput> run_install_command(
-    std::span<const std::string_view> args) {
+    std::span<const std::string_view> args, const core::StopToken *stop) {
   // 1. Extract the install-specific flags; everything else passes
   //    through to the build parser unchanged.
   std::optional<std::string> root_flag;
@@ -95,7 +97,7 @@ core::Result<InstallCommandOutput> run_install_command(
   build_views.reserve(passthrough.size());
   for (const auto &arg : passthrough)
     build_views.emplace_back(arg);
-  auto built = run_standalone(build_views);
+  auto built = run_standalone(build_views, stop);
   if (!built)
     return std::unexpected(built.error());
   InstallCommandOutput output;

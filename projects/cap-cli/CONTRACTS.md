@@ -278,3 +278,23 @@ flags are invalid_input.
 - Supporting change: StandaloneOutput gains an additive `built` vector
   {name, path, library} in selection order (the existing `artifacts`
   path vector is unchanged); ExecutionPlan carries it to the output.
+
+## Frozen G4 slice — parallel build and cancellation (2026-12-08)
+
+- `execute_targets` supplies a `NativeSchedule` to the native runners
+  (parallel admission instead of the serial path):
+  `cpu_weight = max(1, hardware_concurrency)`, `memory_bytes = 8 GiB`,
+  `compile_jobs = cpu_weight`, `archive_jobs = link_jobs =
+  max(1, cpu_weight / 2)`; the schedule carries the borrowed stop token
+  and the runners receive the async runner view of the injected
+  `LocalProcessRunner`.
+- `run_standalone(args, stop = nullptr)` and `run_install_command(args,
+  stop = nullptr)` accept a borrowed cooperative stop token (null = a
+  local never-stop token): the dependency fetch stage and the build
+  stage both observe it. A cancellation fails the command with the
+  underlying structured `cancellation` diagnostic and a non-zero exit;
+  it never reports success.
+- `main` installs async-signal-safe SIGINT/SIGTERM handlers for the
+  build and install commands (the handler only calls the token's
+  noexcept atomic `request_stop`); the token is owned by main and
+  borrowed by the commands.

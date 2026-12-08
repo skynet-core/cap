@@ -479,3 +479,32 @@ mapper / flag edits invalidate them; the recorded gap: header edits
 inside module interface units do not invalidate until depfile-format
 support lands (decoder extension or scan-report prerequisites — a
 follow-up decision, not waived silently).
+
+## Frozen G4 slice — build cancellation plumbing (2026-12-08)
+
+Completes the deferred cancellation plumbing (scheduled native execution
+slice) for the Fixture 7 observable "clean mid-operation cancellation
+(process trees terminated)".
+
+- `NativeSchedule` gains a borrowed `const cap::core::StopToken *stop =
+  nullptr` member (null = never stop). The scheduled path executes the
+  plan with `*schedule->stop` when supplied.
+- `run_native_binary`/`run_native_archive` gain a trailing optional
+  `const cap::core::IAsyncProcessRunner *async_runner = nullptr`
+  (null = synchronous execution, existing behaviour unchanged; the
+  seven synchronous test fakes keep working).
+- Action execution with a stop token:
+  - before launching an action, a requested stop fails the action with
+    an `cancellation` diagnostic without spawning anything;
+  - with an async runner supplied, the action runs through
+    `run_async(spec, stop)` using the documented non-coroutine poll
+    (`await_ready()`/`yield()`/`await_resume()`); the runner terminates
+    the child's whole process group on stop and sets the additive
+    `cancelled` flag, which the executor maps to a `cancellation`
+    diagnostic;
+  - without an async runner, the synchronous `run` is unchanged (the
+    2-minute per-action timeout bounds the in-flight action; the
+    pre-launch stop check still applies).
+- The scheduler admits no new actions once stop is requested; the
+  affected target fails; callers never report success for a cancelled
+  build.
