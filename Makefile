@@ -24,7 +24,7 @@ CLANG = /home/linuxbrew/.linuxbrew/bin/clang++
 GCOVR ?= $(BOOTSTRAP_ROOT)/venv/bin/gcovr
 GCovTool ?= gcov
 # TSan job scope: process_test excluded (children are uninstrumented).
-CAP_CORE_TSAN_TESTS := diagnostic_test filesystem_test sync_test sync_stress_test
+CAP_CORE_TSAN_TESTS := diagnostic_test filesystem_test sync_test sync_stress_test process_async_test
 # Recorded no-regression coverage baseline (gcovr, this-host measurement
 # 2026-12-08: 83.4% lines / 52.4% branches; see COVERAGE-WAIVER.md addendum).
 # The release goal's 95/95 line+branch gate applies at candidate freeze
@@ -52,9 +52,10 @@ CAP_CORE_TESTS := \
   projects/cap-core/tests/digest_test.cpp \
   projects/cap-core/tests/primitives_test.cpp \
   projects/cap-core/tests/sync_test.cpp \
-  projects/cap-core/tests/sync_stress_test.cpp
+  projects/cap-core/tests/sync_stress_test.cpp \
+  projects/cap-core/tests/process_async_test.cpp
 CAP_CORE_TEST_GOLDEN := projects/cap-core/tests/golden/diagnostic_format.txt
-CAP_CORE_MODULES := diagnostic clock stop_token digest logger filesystem process sync
+CAP_CORE_MODULES := diagnostic clock stop_token digest logger filesystem sync process
 BOOTSTRAP_PROBES_ROOT := $(BOOTSTRAP_ROOT)/bootstrap-probes
 BOOTSTRAP_MODULE_PROBE := projects/cap-bootstrap/tests/module_probe.cppm
 BOOTSTRAP_MODULE_PROBE_TEST := projects/cap-bootstrap/tests/module_probe_test.cpp
@@ -135,7 +136,7 @@ bootstrap-dev:
 	  cd "$$dir"; \
 	  set --; \
 	  for src in \
-	    projects/cap-core/diagnostic.cppm projects/cap-core/filesystem.cppm projects/cap-core/process.cppm \
+	    projects/cap-core/diagnostic.cppm projects/cap-core/stop_token.cppm projects/cap-core/sync.cppm projects/cap-core/filesystem.cppm projects/cap-core/process.cppm \
 	    projects/cap-manifest/manifest.cppm projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
 	    projects/cap-workspace/dependencies.cppm \
 	    projects/cap-build/actions.cppm projects/cap-build/modules.cppm projects/cap-build/native_binary.cppm \
@@ -167,6 +168,7 @@ core-test: prerequisites
 	@'$(BOOTSTRAP_ROOT)/bin/cap-core-primitives_test'
 	@'$(BOOTSTRAP_ROOT)/bin/cap-core-sync_test'
 	@'$(BOOTSTRAP_ROOT)/bin/cap-core-sync_stress_test'
+	@'$(BOOTSTRAP_ROOT)/bin/cap-core-process_async_test'
 
 # Sanitizer jobs on the pinned clang: ASan+UBSan+LeakSanitizer (all suites,
 # separate binaries from TSan), TSan (diagnostic and filesystem suites only).
@@ -256,12 +258,14 @@ bootstrap: boost-build
 	@mkdir -p '$(BOOTSTRAP_ROOT)/bin' '$(BOOTSTRAP_ROOT)/modules/bootstrap'
 	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/diagnostic.cppm' -o diagnostic.o
 	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/filesystem.cppm' -o filesystem.o
+	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/stop_token.cppm' -o stop_token.o
+	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/sync.cppm' -o sync.o
 	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/process.cppm' -o process.o
 	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -x c++ -c '$(CURDIR)/bootstrap/path_io.cppm' -o path_io.cppm.o
 	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -x c++ -c '$(CURDIR)/bootstrap/path_io.cpp' -o path_io.cpp.o
 	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -I'$(BOOST_PREFIX)/include' -x c++ -c '$(CURDIR)/bootstrap/stage_status.cppm' -o stage_status.cppm.o
 	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -I'$(BOOST_PREFIX)/include' -x c++ -c '$(CURDIR)/bootstrap/stage_status.cpp' -o stage_status.cpp.o
-	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -I'$(BOOST_PREFIX)/include' -I'$(CURDIR)/projects/cap-core/include' '$(abspath $(CAP_BOOTSTRAP_SRC))' diagnostic.o filesystem.o process.o path_io.cppm.o path_io.cpp.o stage_status.cppm.o stage_status.cpp.o -L'$(BOOST_PREFIX)/lib' -lboost_filesystem -lboost_program_options -lboost_json -o '$(CAP_BOOTSTRAP_BIN)'
+	@cd '$(BOOTSTRAP_ROOT)/modules/bootstrap' && $(CXX) -std=c++26 -O2 -Wall -Wextra -fmodules -I'$(BOOST_PREFIX)/include' -I'$(CURDIR)/projects/cap-core/include' '$(abspath $(CAP_BOOTSTRAP_SRC))' diagnostic.o stop_token.o sync.o filesystem.o process.o path_io.cppm.o path_io.cpp.o stage_status.cppm.o stage_status.cpp.o -L'$(BOOST_PREFIX)/lib' -lboost_filesystem -lboost_program_options -lboost_json -o '$(CAP_BOOTSTRAP_BIN)'
 	@'$(CAP_BOOTSTRAP_BIN)' --boost-prefix '$(BOOST_PREFIX)' --source-root '$(CURDIR)' --output-dir '$(BOOTSTRAP_ROOT)/bin'
 	@test -x '$(BOOTSTRAP_ROOT)/bin/cap-stage1' || { echo 'ERROR: stage-1 executable not produced' >&2; exit 1; }
 	@'$(BOOTSTRAP_ROOT)/bin/cap-stage1' --boost-prefix '$(BOOST_PREFIX)'
@@ -303,7 +307,7 @@ CAP_TEST_MODULES := \
   projects/cap-core/diagnostic.cppm projects/cap-core/clock.cppm \
   projects/cap-core/stop_token.cppm projects/cap-core/digest.cppm \
   projects/cap-core/logger.cppm projects/cap-core/filesystem.cppm \
-  projects/cap-core/process.cppm projects/cap-core/sync.cppm \
+  projects/cap-core/sync.cppm projects/cap-core/process.cppm \
   projects/cap-manifest/manifest.cppm \
   projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
   projects/cap-workspace/dependencies.cppm projects/cap-toolchain/host.cppm \
