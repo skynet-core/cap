@@ -60,7 +60,7 @@ BOOTSTRAP_PROBES_ROOT := $(BOOTSTRAP_ROOT)/bootstrap-probes
 BOOTSTRAP_MODULE_PROBE := projects/cap-bootstrap/tests/module_probe.cppm
 BOOTSTRAP_MODULE_PROBE_TEST := projects/cap-bootstrap/tests/module_probe_test.cpp
 
-.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-resolver test-sources test-build test-cli test-compdb bench-core bench-parser profile-core profile-parser
+.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-build test-cli test-compdb bench-core bench-parser profile-core profile-parser
 help:
 	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:
@@ -314,7 +314,7 @@ CAP_TEST_MODULES := \
   projects/cap-sources/sources.cppm \
   projects/cap-manifest/manifest.cppm \
   projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
-  projects/cap-workspace/dependencies.cppm projects/cap-toolchain/host.cppm \
+  projects/cap-workspace/dependencies.cppm projects/cap-lock/project.cppm projects/cap-toolchain/host.cppm \
   projects/cap-build/actions.cppm projects/cap-build/modules.cppm \
   projects/cap-build/native_binary.cppm projects/cap-compdb/src/compdb.cppm \
   projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm \
@@ -374,6 +374,13 @@ test-lock: test-modules
 	$(call cap_test_build,projects/cap-lock/tests/lock_local_test.cpp,lock_local_test); \
 	'$(TEST_BIN)/lock_local_test'; \
 	printf 'PASS cap-lock: lock_local_test\n'
+
+test-lock-project: test-modules
+	@set -eu; \
+	$(call cap_test_build,projects/cap-lock/tests/lock_project_test.cpp,lock_project_test); \
+	'$(TEST_BIN)/lock_project_test' \
+	  '$(CURDIR)/projects/cap-compdb/fixtures/workspace'; \
+	printf 'PASS cap-lock project: lock_project_test\n'
 
 test-resolver: test-modules
 	@set -eu; \
@@ -475,7 +482,7 @@ test-compdb: test-modules
 	CAP_TEST_CXX='$(CXX)' CAP_TEST_AR='$(AR_TOOL)' python3 '$(CURDIR)/projects/cap-compdb/fixtures/fixture_test.py'; \
 	printf 'PASS cap-compdb: reference fixture harness\n'
 
-test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-resolver test-sources test-build test-cli test-compdb
+test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-build test-cli test-compdb
 	@printf 'test: all local suites passed\n'
 
 check: test
