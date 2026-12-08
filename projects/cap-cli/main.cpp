@@ -6,8 +6,10 @@
 import cap.core.diagnostic;
 import cap.cli.standalone;
 import cap.cli.test_command;
+import cap.cli.install_command;
 
-/// Dispatch the build or test command and render help, paths or a diagnostic.
+/// Dispatch the build, test or install command and render help, paths or
+/// a diagnostic.
 /// @param[in] argc int — Number of process argument pointers.
 /// @param[in] argv char** — Process arguments, valid through the call.
 /// @return int — Zero on success, one on invalid command or build/test
@@ -28,10 +30,23 @@ int main(int argc, char **argv) {
       std::cout << line << '\n';
     return result->all_passed ? 0 : 1;
   }
+  if (argc >= 2 && std::string_view(argv[1]) == "install") {
+    std::vector<std::string_view> args;
+    for (int i = 2; i < argc; ++i)
+      args.emplace_back(argv[i]);
+    auto result = cap::cli::run_install_command(args);
+    if (!result) {
+      std::cerr << result.error().format() << '\n';
+      return 1;
+    }
+    for (const auto &line : result->lines)
+      std::cout << line << '\n';
+    return 0;
+  }
   if (argc < 2 || std::string_view(argv[1]) != "build") {
     cap::core::Diagnostic error;
     error.code = cap::core::ErrorCode::invalid_input;
-    error.message = "expected build command";
+    error.message = "expected build, test or install command";
     std::cerr << error.format() << '\n';
     return 1;
   }

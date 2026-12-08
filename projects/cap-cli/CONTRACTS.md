@@ -239,3 +239,42 @@ or the failure's first line) and exits zero only when every target
 passed. A workspace without test targets reports "(no test targets)"
 and exits zero. No other flags in this slice; unknown/repeated/malformed
 flags are invalid_input.
+
+## Frozen G4 slice — install command (2026-12-08)
+
+`cap install [--standalone] [--root DIR] [build flags...]`
+(cap.cli.install_command): the Fixture 5 entry point.
+
+- Install-specific flags are extracted before pass-through:
+  `--standalone` (no-value; accepted for ADR-0008 compatibility — the
+  only mode of this slice) and `--root DIR`. All remaining arguments
+  pass through unchanged to the build (parse_build_options validates
+  them).
+- Root precedence (frozen above): `--root DIR` → `CAP_INSTALL_ROOT` →
+  `$HOME/.local`; empty values count as unset; no root → invalid_input.
+- Build first: the command runs the full build pipeline (run_standalone)
+  on the pass-through arguments, so installed artifacts are the current
+  build's artifacts (the action cache makes re-runs cheap).
+- Install scope: binary targets only, into `<root>/bin/<name>`. Static
+  archives and shared/dylib bundle modes are deferred with the goal's
+  out-of-scope list; a workspace with no binaries reports
+  "(no installable binaries)" and exits zero.
+- Install name: the manifest-validated target name (letters, digits,
+  underscore, hyphen; no path separator), so the destination cannot
+  escape `<root>/bin/`. Two selected binaries with the same install
+  name fail invalid_input before anything is staged.
+- Staged publication: every binary is first staged under a fresh
+  staging directory in `<root>`, validated (regular file, non-empty,
+  executable bit set) and byte-identity-checked (sha256 of the staged
+  bytes equals the built artifact's digest); only when ALL validations
+  pass is each staged file moved into `<root>/bin/<name>`. Any failure
+  aborts with a diagnostic and leaves every destination untouched (no
+  partial install). An existing non-regular destination fails
+  invalid_input before any move; an existing regular file in `bin/` is
+  replaced (this slice does not track CAP ownership beyond `bin/` —
+  recorded gap).
+- Output: one `installed: <dest>` line per binary, in selection order;
+  exit zero.
+- Supporting change: StandaloneOutput gains an additive `built` vector
+  {name, path, library} in selection order (the existing `artifacts`
+  path vector is unchanged); ExecutionPlan carries it to the output.

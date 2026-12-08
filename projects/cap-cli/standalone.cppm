@@ -40,9 +40,23 @@ import cap.cli.workspace_targets;
 export namespace cap::cli {
 /// Owned result of a standalone or workspace build, or a non-executing help
 /// request.
+/// One built artifact with its install identity.
+struct BuiltArtifact {
+  /// std::string — Manifest-validated target name (the install name).
+  std::string name;
+  /// std::string — Absolute built output path.
+  std::string path;
+  /// bool — True for a static-library archive, false for a binary.
+  bool library = false;
+};
+/// Standalone build result: installed-eligible artifacts, database and
+/// help text.
 struct StandaloneOutput {
   /// std::vector<std::string> — Absolute artifact paths in selection order.
   std::vector<std::string> artifacts;
+  /// std::vector<BuiltArtifact> — Named artifacts in selection order
+  /// (CONTRACTS.md "Frozen G4 slice — install command").
+  std::vector<BuiltArtifact> built;
   /// std::string — Absolute published database path on success, otherwise
   /// empty.
   std::string compdb;
@@ -128,6 +142,8 @@ struct ExecutionPlan {
   fs::path invocation;
   /// std::vector<std::string> — Selected artifact paths in request order.
   std::vector<std::string> artifacts;
+  /// std::vector<BuiltArtifact> — Named artifacts in selection order.
+  std::vector<BuiltArtifact> built;
   /// toolchain::HostToolchain — Probed explicit tools.
   toolchain::HostToolchain host;
   /// fs::path — Action cache root (<build root>/.action-cache; created
@@ -622,6 +638,7 @@ prepare_outputs(const BuildOptions &options_value,
   for (const auto &[_, fact] : facts)
     archive_facts.push_back(fact);
   std::vector<std::string> artifacts;
+  std::vector<BuiltArtifact> built;
   for (auto id : selected) {
     auto item_it = std::find_if(
         prepared.begin(), prepared.end(),
@@ -634,6 +651,8 @@ prepare_outputs(const BuildOptions &options_value,
       return std::unexpected(invalid("selected target was not prepared"));
     auto &item = *item_it;
     artifacts.push_back(item.output);
+    built.push_back(BuiltArtifact{item.target.name, item.output,
+                                  item.target.library});
     if (id.bin) {
       std::vector<std::string> direct;
       if (is_workspace)
@@ -650,7 +669,8 @@ prepare_outputs(const BuildOptions &options_value,
   }
 
   return ExecutionPlan{std::move(prepared), invocation, std::move(artifacts),
-                       std::move(*host), std::move(canonical_cache)};
+                       std::move(built), std::move(*host),
+                       std::move(canonical_cache)};
 }
 
 /// Stages the workspace dependency pipeline (CONTRACTS.md "Standalone
@@ -791,7 +811,7 @@ run_standalone(std::span<const std::string_view> args) {
   if (!options)
     return std::unexpected(options.error());
   if (options->help)
-    return StandaloneOutput{{}, "", std::string(build_help())};
+    return StandaloneOutput{{}, {}, "", std::string(build_help())};
   try {
     core::LocalFileSystem filesystem;
     core::LocalProcessRunner runner;
@@ -820,7 +840,8 @@ run_standalone(std::span<const std::string_view> args) {
     auto db = publish_database(*actions, plan->invocation, filesystem);
     if (!db)
       return std::unexpected(db.error());
-    return StandaloneOutput{std::move(plan->artifacts), std::move(*db), ""};
+    return StandaloneOutput{std::move(plan->artifacts), std::move(plan->built),
+                            std::move(*db), ""};
   } catch (const fs::filesystem_error &error) {
     return std::unexpected(invalid(error.what()));
   }

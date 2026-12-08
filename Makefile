@@ -143,7 +143,7 @@ bootstrap-dev:
 	    projects/cap-build/actions.cppm projects/cap-build/action_key.cppm projects/cap-build/modules.cppm projects/cap-build/plan.cppm projects/cap-build/scheduler.cppm projects/cap-build/depfile.cppm projects/cap-build/native_binary.cppm \
 	    projects/cap-compdb/src/compdb.cppm projects/cap-toolchain/host.cppm \
 	    projects/cap-test/test.cppm \
-	    projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm projects/cap-cli/standalone.cppm; do \
+	    projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm; do \
 	    obj=$$(echo "$${src}" | sed 's|/|__|g'); obj=$${obj%.cppm}.o; \
 	    $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem "$$boost_prefix/include" -x c++ -c '$(CURDIR)/'$$src -o "$$obj"; \
 	    set -- "$$@" "$$obj"; \
@@ -325,7 +325,8 @@ CAP_TEST_MODULES := \
   projects/cap-build/scheduler.cppm projects/cap-build/native_binary.cppm \
   projects/cap-compdb/src/compdb.cppm \
   projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm \
-  projects/cap-cli/pipeline.cppm projects/cap-cli/standalone.cppm
+  projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm \
+  projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm
 CAP_TEST_OBJECT_NAMES := \
   $(addsuffix .o,$(subst /,__,$(patsubst projects/%.cppm,%,$(CAP_TEST_MODULES))))
 CAP_TEST_OBJECTS := $(addprefix $(TEST_MODULES_DIR)/,$(CAP_TEST_OBJECT_NAMES))
@@ -535,6 +536,9 @@ test-cli: test-modules
 	$(call cap_test_build,projects/cap-cli/tests/standalone_test.cpp,standalone_test); \
 	'$(TEST_BIN)/standalone_test' '$(CC)' '$(CXX)' '$(AR_TOOL)'; \
 	printf 'PASS cap-cli: standalone_test\n'; \
+	$(call cap_test_build,projects/cap-cli/tests/install_test.cpp,install_test); \
+	'$(TEST_BIN)/install_test' '$(CC)' '$(CXX)' '$(AR_TOOL)'; \
+	printf 'PASS cap-cli: install_test\n'; \
 	$(call cap_test_build,projects/cap-cli/tests/workspace_targets_test.cpp,workspace_targets_test); \
 	'$(TEST_BIN)/workspace_targets_test' '$(WS_FIXTURE)'; \
 	printf 'PASS cap-cli: workspace_targets_test\n'
