@@ -2,16 +2,17 @@
 
 **Purpose:** Content-addressed artifact and metadata storage.
 
-**Status:** proposed interfaces. No signatures below should be considered an implemented or ABI-stable API.
+**Status:** proposed interfaces, except the frozen G3 slice (ContentStore/ActionCache realized by `cap.cache.local_store`; see CONTRACTS.md "Frozen G3 slice — local store port"). No other signature below should be considered an implemented or ABI-stable API.
 
 ## Component and class inventory
 
 | Type | Kind | Planned methods / fields |
 |---|---|---|
-| `ActionFingerprint` | service | `compute(action,inputs,environment)->Digest` |
-| `ContentStore` | interface | `put(bytes), get(digest), verify(digest)` |
-| `ActionCache` | service | `lookup(key), record(key,outputs)` |
-| `CacheIndex` | service | `transaction(), pin(), unpin()` |
+| `ActionFingerprint` | service | `compute(action,inputs,environment)->Digest` — deferred (proposed) |
+| `ContentStore` | interface | realized by the frozen G3 slice: `store_blob` (put), `load_blob` (get + verify) |
+| `ActionCache` | service | realized by the frozen G3 slice: `store_action_result` (record), `load_action_result` (lookup) |
+| `CachedOutput` | value (frozen G3) | `bytes, executable` — one action output; serialized metadata only, never file mode |
+| `CacheIndex` | service | `transaction(), pin(), unpin()` — deferred (proposed) |
 | `CacheGarbageCollector` | service | `collect(roots,leases)->GcReport` |
 | `CacheLease` | value | `owner, expiry, artifact` |
 
