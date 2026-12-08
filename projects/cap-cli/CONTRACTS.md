@@ -298,3 +298,43 @@ flags are invalid_input.
   build and install commands (the handler only calls the token's
   noexcept atomic `request_stop`); the token is owned by main and
   borrowed by the commands.
+
+## Frozen G4 slice — stress fixture (2026-12-09)
+
+`projects/cap-cli/tests/stress_test.cpp` (cap-cli test target
+`test-stress`, TSan variant `test-stress-tsan` wired into `check`):
+the Fixture 7 observable — a generated multi-package graph (≥50
+members) resolved and built with parallel workers, clean
+mid-operation cancellation, and recorded scheduler throughput — with
+no data races under TSan.
+
+- Generator (in-test, runtime): a workspace with 50 members — 49
+  static-library members in a declared dependency chain (m(i+1)
+  depends on m(i); m00 depends on nothing) plus one app member whose
+  single binary depends on the chain head. Every member declares 5
+  source files (250 compile units total) so the per-target scheduler
+  has real parallel work. Sources are generated into an mkdtemp
+  scratch; nothing is committed.
+- Phase 1 (build): `run_standalone` with explicit --build-root
+  succeeds; the artifact exists, runs (exit 0, expected output) and
+  the test prints members/compile units/wall time/throughput for the
+  commit record (the scheduler-latency evidence; budgets are verified
+  against the recorded baselines in G5, not asserted here).
+- Phase 2 (cancellation): a fresh build root (cold action cache);
+  `run_standalone(args, &token)` runs on the calling thread while a
+  watcher thread polls the build root for `object-*.o` files and
+  requests stop once ≥32 compiles completed (a real mid-operation
+  window — a missed window fails the test). The build must fail with
+  a structured `cancellation` diagnostic (never success); afterwards
+  no process referencing the scratch path may survive (a /proc scan
+  with one 200ms grace rescan).
+- Phase 3 (incremental recovery): rebuilding the cancelled build root
+  succeeds (the cache makes completed units hits; the remainder
+  executes).
+- TSan variant: the same translation unit and the full module set
+  compiled with `-fsanitize=thread` into a SEPARATE module directory
+  (the stale-BMI rule: instrumented builds never share the cache).
+  Probe-verified requirement: a TSan TU must place its `#include`s
+  BEFORE the module `import`s (importing first re-emits the module's
+  global-module-fragment standard headers and collides with the
+  textual includes). TSan reports abort the run (nonzero exit).

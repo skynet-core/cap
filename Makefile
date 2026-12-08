@@ -60,7 +60,7 @@ BOOTSTRAP_PROBES_ROOT := $(BOOTSTRAP_ROOT)/bootstrap-probes
 BOOTSTRAP_MODULE_PROBE := projects/cap-bootstrap/tests/module_probe.cppm
 BOOTSTRAP_MODULE_PROBE_TEST := projects/cap-bootstrap/tests/module_probe_test.cpp
 
-.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb bench-core bench-parser bench-scheduler profile-core profile-parser
+.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
 help:
 	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:
@@ -543,6 +543,31 @@ test-cli: test-modules
 	'$(TEST_BIN)/workspace_targets_test' '$(WS_FIXTURE)'; \
 	printf 'PASS cap-cli: workspace_targets_test\n'
 
+# Fixture 7 stress fixture (CONTRACTS.md "Frozen G4 slice — stress
+# fixture"): the generated >=50-member graph, cancellation and recovery
+# on the normal (uninstrumented) module set.
+test-stress: test-modules
+	@set -eu; \
+	$(call cap_test_build,projects/cap-cli/tests/stress_test.cpp,stress_test); \
+	'$(TEST_BIN)/stress_test' '$(CC)' '$(CXX)' '$(AR_TOOL)'; \
+	printf 'PASS cap-cli: stress_test\n'
+
+# The same fixture under TSan. The whole module set is recompiled with
+# -fsanitize=thread into a SEPARATE directory (the stale-BMI rule:
+# instrumented builds never share the module cache); the test TU keeps
+# its includes before its imports (probe-verified TSan requirement).
+TSAN_MODULES_DIR := $(TEST_DIR)/tsan-modules
+test-stress-tsan: prerequisites
+	@test -f '$(BOOST_STAMP)' && test -f '$(BOOST_JSON_LIB)' || { echo 'ERROR: verified pinned Boost install missing; run make boost-build with the verified BOOST_VERSION/BOOST_COMMIT pin first' >&2; exit 1; }
+	@mkdir -p '$(TSAN_MODULES_DIR)' '$(TEST_BIN)'
+	@cd '$(TSAN_MODULES_DIR)' && for src in $(CAP_TEST_MODULES); do \
+	  obj=$$(echo "$$src" | sed -e 's|^projects/||' -e 's|/|__|g' -e 's|\.cppm$$|.o|'); \
+	  $(CXX) -std=c++26 -O1 -g -fsanitize=thread -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/'$$src -o "$$obj" || exit 1; \
+	done
+	@cd '$(TSAN_MODULES_DIR)' && $(CXX) -std=c++26 -O1 -g -fsanitize=thread -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' '$(CURDIR)/projects/cap-cli/tests/stress_test.cpp' $(CAP_TEST_OBJECT_NAMES) '$(BOOST_JSON_LIB)' -o '$(TEST_BIN)/stress_test_tsan'
+	@'$(TEST_BIN)/stress_test_tsan' '$(CC)' '$(CXX)' '$(AR_TOOL)'
+	@printf 'PASS cap-cli: stress_test_tsan (no TSan reports)\n'
+
 test-compdb: test-modules
 	@set -eu; \
 	$(call cap_test_build,projects/cap-compdb/tests/export_test.cpp,export_test); \
@@ -558,10 +583,10 @@ test-compdb: test-modules
 	CAP_TEST_CXX='$(CXX)' CAP_TEST_AR='$(AR_TOOL)' python3 '$(CURDIR)/projects/cap-compdb/fixtures/fixture_test.py'; \
 	printf 'PASS cap-compdb: reference fixture harness\n'
 
-test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb
+test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress
 	@printf 'test: all local suites passed\n'
 
-check: test
+check: test test-stress-tsan
 	@sh tools/checks/no-blocking-sync.sh
 	@printf 'check: local tests complete. Sanitizer/coverage jobs today cover cap-core only (make sanitize, make core-coverage); whole-module extension is pending under GOAL-linux-pm-release.md G1+.\n'
 
