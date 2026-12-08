@@ -41,20 +41,31 @@ implementation:
   take the result with `await_resume()`; the awaitable owner must not
   destroy the operation while an underlying detached waiter might still
   be unwinding — the G3 executor owns that quiescence, and G2 tests
-  retain awaitables until exit. No hidden globals; adapters are
-  constructed per runner instance and injected (DIP).
+  retain awaitables until exit. A completed process-backed operation
+  retains a session↔driver-frame reference cycle by design: the frame
+  keeps the session alive across the completion notify→resume→destroy
+  cascade (the resuming thread must never trigger destruction of the
+  frame it is resuming). The G3 executor must break the cycle at a
+  quiescent point (an explicit release arrives with the store). No
+  hidden globals; adapters are constructed per runner instance and
+  injected (DIP).
 - Tree digest v1 (`tree_digest`): canonical content digest of a
   directory tree — the bytes are the concatenation, over all regular
   files in unsigned bytewise lexicographic order of workspace-relative
   path, of an 8-byte little-endian path-length, the UTF-8 path bytes,
   an 8-byte little-endian content-length and the content bytes; the
   digest is SHA-256 of that buffer. Empty directories contribute
-  nothing; an empty tree digests as SHA-256 of the empty buffer. The
-  whole-tree buffer is a G2 simplification (fixture-scale trees); a
-  streaming revision arrives with the G3 store. Directory traversal
-  reads through the injected filesystem; non-regular entries fail with
-  the filesystem diagnostic (fail closed). Callers guarantee the root's
-  containment; nested alias audits are the G3 projector's job.
+  nothing; an empty tree digests as SHA-256 of the empty buffer. A
+  top-level entry named `.git` is excluded: VCS metadata (reflogs,
+  config, object packing) differs between clones of the same commit,
+  so content addressing covers the checkout, not the metadata
+  directory; nested entries named `.git` are treated as content (the
+  G2 fetcher does not materialize submodules). The whole-tree buffer
+  is a G2 simplification (fixture-scale trees); a streaming revision
+  arrives with the G3 store. Directory traversal reads through the
+  injected filesystem; non-regular entries fail with the filesystem
+  diagnostic (fail closed). Callers guarantee the root's containment;
+  nested alias audits are the G3 projector's job.
 - Path source: canonicalize the declared workspace-relative path, reject
   any escape from the workspace root (containment per the ADR-0020 suffix
   grammar), and hash the exact member manifest and tree bytes per the
@@ -63,7 +74,13 @@ implementation:
   `run_async` (never a shell, per the cap-core process contract); resolve
   the declared rev (commit/tag/branch) to an immutable full commit SHA —
   FEATURE-CATALOG's "resolved to immutable revision"; checkout into the
-  fetch store; an unresolvable rev is `missing_resource`.
+  fetch store; an unresolvable rev is `missing_resource`. Each operation
+  clones into its own staging root (`mkdtemp`); the resolved SHA is
+  validated as a plain 40/64-hex commit identifier before checkout
+  (malformed output is `integrity_failure`); the checked-out tree is
+  verified via tree digest v1 (`.git` excluded) and published as
+  `FetchResult::tree_digest`. The staging root is removed on failure and
+  kept on success until the G3 store takes over artifact placement.
 - Registry source (read-only): HTTP(S) GET against a registry base URL,
   exercised against a local fixture server only (no real registry, no
   production credentials); artifacts are verified against declared

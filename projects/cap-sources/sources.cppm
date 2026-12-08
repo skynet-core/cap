@@ -1,34 +1,44 @@
 // cap-sources: source acquisition for resolved dependencies.
 // Normative contract: projects/cap-sources/CONTRACTS.md ("Frozen G2
 // slice — source adapters and fetch pipeline", 2026-12-08; fetch_async
-// refinement and tree digest v1 recorded there).
+// refinement, tree digest v1 and the git source recorded there).
 // This slice: the injected awaitable ISourceFetcher interface, the path
 // source (workspace containment + exact member-manifest digest, the lock
-// checksum input) and the canonical tree digest v1. Git and registry
-// fetchers arrive in later G2 slices; this slice reports them as
-// unsupported_capability.
+// checksum input), the canonical tree digest v1 and the git source
+// fetcher (clone/rev-parse/checkout over the awaitable process contract).
+// The registry fetcher arrives in a later G2 slice; path pins on the git
+// fetcher report unsupported_capability.
 module;
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <coroutine>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <expected>
+#include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include <unistd.h> // ::getpid (staging directory scoping)
 
 export module cap.sources;
 
 import cap.core.diagnostic;
 import cap.core.digest;
 import cap.core.filesystem;
+import cap.core.process;
 import cap.core.stop_token;
 import cap.core.sync;
 
@@ -79,8 +89,13 @@ struct FetchRequest {
 /// Verified fetch outcome.
 struct FetchResult {
   /// SHA-256 of the exact member manifest bytes (the lock `checksum`
-  /// input for path sources; ADR-0020 checksum rule).
-  cap::core::Digest manifest_digest;
+  /// input for path sources; ADR-0020 checksum rule). Unset for sources
+  /// without a member manifest (git fetches).
+  std::optional<cap::core::Digest> manifest_digest;
+  /// Canonical tree digest v1 of the fetched content. Set by fetchers
+  /// that check out content (git); unset for path fetches until the G3
+  /// store introduces tree-hashed path artifacts.
+  std::optional<cap::core::Digest> tree_digest;
 };
 
 namespace detail {
@@ -97,7 +112,27 @@ struct FetchSession {
   Result<FetchResult> result;
   /// Completion handoff (lock-free park/unpark).
   cap::core::EventFlag flag;
+  /// Driver frame holder (git fetches): keeps the coroutine task alive
+  /// until the session is destroyed; destruction order follows the
+  /// FetchAwaitable ownership rule (the G2 tests retain awaitables until
+  /// exit; the G3 executor owns production quiescence).
+  std::shared_ptr<void> driver;
 };
+
+/// Builds one structured diagnostic.
+/// @param[in] code Diagnostic error code.
+/// @param[in] message Stable reason text.
+/// @param[in] fix One-line remedy.
+/// @return Diagnostic The owned diagnostic.
+inline Diagnostic make_diagnostic(ErrorCode code, std::string message,
+                                  std::string fix) {
+  Diagnostic d;
+  d.code = code;
+  d.severity = Severity::error;
+  d.message = std::move(message);
+  d.remediation = std::move(fix);
+  return d;
+}
 
 /// Builds a failed value result carrying one diagnostic.
 /// @tparam T Result value type.
@@ -107,12 +142,8 @@ struct FetchSession {
 /// @return Result<T> Failed result carrying the diagnostic.
 template <typename T>
 Result<T> source_error(ErrorCode code, std::string message, std::string fix) {
-  Diagnostic d;
-  d.code = code;
-  d.severity = Severity::error;
-  d.message = std::move(message);
-  d.remediation = std::move(fix);
-  return std::unexpected<Diagnostic>(std::move(d));
+  return std::unexpected<Diagnostic>(
+      make_diagnostic(code, std::move(message), std::move(fix)));
 }
 
 /// True when the declared workspace-relative path has valid components:
@@ -144,6 +175,84 @@ inline void append_u64_le(std::vector<std::byte> &out,
     out.push_back(static_cast<std::byte>(
         static_cast<unsigned char>((value >> (8 * shift)) & 0xFFu)));
 }
+
+/// Minimal coroutine task for internal fetch drivers (production-internal).
+///
+/// Suspends at start and at completion; the frame handle destroys with the
+/// task, and tasks are held by their FetchSession until the documented
+/// ownership quiescence.
+struct FetchTask {
+  /// Promise controlling suspension; drivers never throw.
+  struct promise_type {
+    /// Starts suspended so fetch_async controls the first resume.
+    /// @return std::suspend_always Always suspends at start.
+    std::suspend_always initial_suspend() const noexcept { return {}; }
+    /// Suspends at completion so the frame stays valid until destroyed.
+    /// @return std::suspend_always Always suspends at end.
+    std::suspend_always final_suspend() const noexcept { return {}; }
+    /// Records completion; there is no returned value.
+    void return_void() noexcept {}
+    /// Drivers never let exceptions escape; an escape terminates.
+    void unhandled_exception() { std::terminate(); }
+    /// Builds the task handle for the caller.
+    /// @return FetchTask Handle to the started (suspended) frame.
+    FetchTask get_return_object() {
+      return FetchTask{
+          std::coroutine_handle<promise_type>::from_promise(*this)};
+    }
+  };
+  /// Owning handle to the driver frame.
+  std::coroutine_handle<promise_type> handle{nullptr};
+  /// Takes ownership of \p h (used by the coroutine machinery).
+  /// @param[in] h Frame handle to own.
+  explicit FetchTask(std::coroutine_handle<promise_type> h) noexcept
+      : handle(h) {}
+  /// Destroys the frame when still suspended.
+  ~FetchTask() {
+    if (handle)
+      handle.destroy();
+  }
+  /// Tasks are not copyable (one frame, one owner).
+  FetchTask(const FetchTask &) = delete;
+  /// Copy assignment deleted with the copy constructor.
+  FetchTask &operator=(const FetchTask &) = delete;
+  /// Moves the handle out of \p other (the source is left empty).
+  /// @param[in,out] other Source task, emptied.
+  FetchTask(FetchTask &&other) noexcept
+      : handle(std::exchange(other.handle, nullptr)) {}
+};
+
+/// One git fetch operation's staging state.
+struct GitOperation {
+  /// Declared git url.
+  std::string url;
+  /// Declared rev (commit/tag/branch).
+  std::string rev;
+  /// Staging root (mkdtemp); removed on failure, kept on success until
+  /// the G3 store takes over.
+  std::string work_dir;
+  /// Clone destination inside the staging root.
+  std::string repo_dir;
+};
+
+/// Driver coroutine: clones the pinned url, resolves the declared rev to
+/// an immutable full commit SHA, checks it out and publishes the verified
+/// tree digest v1. Never throws; every failure publishes a diagnostic and
+/// removes the staging root. Borrowed runner/filesystem/git/token must
+/// outlive the operation (the fetcher and the caller's token rules).
+/// @param[in] operation Staging state (frame-owned).
+/// @param[in] session Completion state published on finish.
+/// @param[in] runner Injected asynchronous process runner.
+/// @param[in] fs Injected filesystem adapter (tree digest).
+/// @param[in] git_binary Trusted git executable path.
+/// @param[in] stop Cancellation token; must outlive the operation.
+/// @return FetchTask Suspended driver task.
+FetchTask git_driver(std::shared_ptr<GitOperation> operation,
+                     std::shared_ptr<FetchSession> session,
+                     const cap::core::IAsyncProcessRunner &runner,
+                     const cap::core::IFileSystem &fs,
+                     const std::string &git_binary,
+                     const cap::core::StopToken &stop);
 
 } // namespace detail
 
@@ -197,6 +306,7 @@ private:
   FetchAwaitable() = default;
 
   friend class PathSourceFetcher;
+  friend class GitSourceFetcher;
 };
 
 /// Fetches one resolved dependency and returns its verified digest.
@@ -326,6 +436,50 @@ private:
   std::string root_;
 };
 
+/// Git source fetcher: clones the pinned url, resolves the declared rev
+/// (commit/tag/branch) to an immutable full commit SHA, checks it out and
+/// verifies the content via the canonical tree digest v1.
+///
+/// The git CLI runs as direct-argv processes through the injected
+/// asynchronous process runner (never a shell). Each command carries a
+/// two-minute timeout bounding any hang; urls are trusted, pinned
+/// identities. Failures publish missing_resource diagnostics naming the
+/// subcommand and exit code (stderr is not embedded); the staging root is
+/// removed on failure and kept on success until the G3 store takes over.
+/// The declared stop token must outlive the operation (the awaitable
+/// completes or is destroyed first), matching the process contract.
+class GitSourceFetcher final : public ISourceFetcher {
+public:
+  /// Binds the fetcher to a process runner, filesystem and git binary.
+  /// @param[in] runner Injected asynchronous process runner; borrowed for
+  ///        the fetcher's lifetime and must outlive it.
+  /// @param[in] fs Injected filesystem adapter; borrowed likewise.
+  /// @param[in] git Trusted git executable path (absolute, or resolvable
+  ///        per the process contract).
+  GitSourceFetcher(const cap::core::IAsyncProcessRunner &runner,
+                   const cap::core::IFileSystem &fs, std::string git)
+      : runner_(&runner), fs_(&fs), git_(std::move(git)) {}
+
+  /// Starts the git fetch and returns its awaitable.
+  /// @param[in] request Fetch request with a Git pin.
+  /// @param[in] stop Cancellation token; observed at entry.
+  /// @return FetchAwaitable Awaitable yielding the verified tree digest,
+  ///         or the documented diagnostics (cancellation, unsupported
+  ///         pin kind, invalid pin, staging failure, git failures).
+  /// @throws std::bad_alloc, std::length_error While building the
+  ///         operation state.
+  FetchAwaitable fetch_async(const FetchRequest &request,
+                             const cap::core::StopToken &stop) const override;
+
+private:
+  /// Borrowed asynchronous process runner.
+  const cap::core::IAsyncProcessRunner *runner_;
+  /// Borrowed filesystem adapter.
+  const cap::core::IFileSystem *fs_;
+  /// Trusted git executable path.
+  std::string git_;
+};
+
 /// Canonical content digest of a directory tree (tree digest v1, see
 /// CONTRACTS.md): SHA-256 over the concatenation, for every regular file
 /// in unsigned bytewise lexicographic order of its root-relative path, of
@@ -350,6 +504,9 @@ Result<cap::core::Digest> tree_digest(const cap::core::IFileSystem &fs,
 namespace detail {
 
 /// Collects the root-relative paths of all regular files under \p dir.
+/// The top-level entry named ".git" is excluded (tree digest v1
+/// carve-out: VCS metadata is not content); nested ".git" entries are
+/// content.
 /// @param[in] fs Injected filesystem adapter.
 /// @param[in] dir Current directory (may be a symlinked directory).
 /// @param[in] prefix Relative prefix of \p dir ("" at the root).
@@ -376,6 +533,11 @@ Result<std::vector<std::string>> collect_tree_files(
   if (!children)
     return std::unexpected<Diagnostic>(children.error());
   for (const std::string &child : *children) {
+    // Tree digest v1 carve-out: the top-level .git directory holds VCS
+    // metadata (reflogs, config, object packing) that differs between
+    // clones of the same commit; content addressing covers the checkout.
+    if (prefix.empty() && child == ".git")
+      continue;
     const std::string child_path = dir + "/" + child;
     const std::string rel = prefix.empty() ? child : prefix + "/" + child;
     auto content = fs.read(child_path);
@@ -435,6 +597,177 @@ Result<cap::core::Digest> tree_digest(const cap::core::IFileSystem &fs,
     buffer.insert(buffer.end(), content->begin(), content->end());
   }
   return cap::core::Digest::from_bytes(buffer);
+}
+
+} // namespace cap::sources
+
+namespace cap::sources::detail {
+
+FetchTask git_driver(std::shared_ptr<GitOperation> operation,
+                     std::shared_ptr<FetchSession> session,
+                     const cap::core::IAsyncProcessRunner &runner,
+                     const cap::core::IFileSystem &fs,
+                     const std::string &git_binary,
+                     const cap::core::StopToken &stop) {
+  auto publish_error = [&](Diagnostic diagnostic) {
+    std::error_code ec;
+    std::filesystem::remove_all(operation->work_dir, ec);
+    session->result = std::unexpected<Diagnostic>(std::move(diagnostic));
+    session->completed.store(true, std::memory_order_release);
+    session->flag.notify();
+  };
+  auto git_failure = [](std::string_view step,
+                        const cap::core::ProcessResult &result) {
+    return make_diagnostic(
+        ErrorCode::missing_resource,
+        std::string("git ") + std::string(step) + " failed (exit " +
+            std::to_string(result.exit_code) + ")",
+        "check the declared git source and the git installation");
+  };
+
+  // Step 1: clone the pinned url into the staging root.
+  cap::core::ProcessSpec clone_spec;
+  clone_spec.argv = {git_binary, "clone", "--quiet", operation->url,
+                     operation->repo_dir};
+  clone_spec.env_allowlist = {"PATH", "HOME"};
+  clone_spec.timeout = std::chrono::minutes(2);
+  auto clone = co_await runner.run_async(clone_spec, stop);
+  if (!clone) {
+    publish_error(clone.error());
+    co_return;
+  }
+  if (clone->exit_code != 0 || clone->timed_out) {
+    publish_error(git_failure("clone", *clone));
+    co_return;
+  }
+
+  // Step 2: resolve the declared rev to an immutable full commit SHA.
+  cap::core::ProcessSpec rev_spec;
+  rev_spec.argv = {git_binary, "-C", operation->repo_dir, "rev-parse",
+                   "--verify", operation->rev + "^{commit}"};
+  rev_spec.env_allowlist = {"PATH", "HOME"};
+  rev_spec.timeout = std::chrono::minutes(2);
+  auto rev = co_await runner.run_async(rev_spec, stop);
+  if (!rev) {
+    publish_error(rev.error());
+    co_return;
+  }
+  if (rev->exit_code != 0 || rev->timed_out) {
+    publish_error(git_failure("rev-parse", *rev));
+    co_return;
+  }
+  std::string sha = rev->stdout_text;
+  while (!sha.empty() &&
+         (sha.back() == '\n' || sha.back() == '\r' || sha.back() == ' ' ||
+          sha.back() == '\t'))
+    sha.pop_back();
+  const bool valid_sha =
+      (sha.size() == 40 || sha.size() == 64) &&
+      std::all_of(sha.begin(), sha.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+      });
+  if (!valid_sha) {
+    publish_error(make_diagnostic(
+        ErrorCode::integrity_failure,
+        "git rev-parse returned a malformed commit identifier",
+        "the git repository or revision is not a plain SHA-1/SHA-256 "
+        "commit"));
+    co_return;
+  }
+
+  // Step 3: detach the checkout at the resolved commit.
+  cap::core::ProcessSpec checkout_spec;
+  checkout_spec.argv = {git_binary, "-C", operation->repo_dir, "checkout",
+                        "--quiet", sha};
+  checkout_spec.env_allowlist = {"PATH", "HOME"};
+  checkout_spec.timeout = std::chrono::minutes(2);
+  auto checkout = co_await runner.run_async(checkout_spec, stop);
+  if (!checkout) {
+    publish_error(checkout.error());
+    co_return;
+  }
+  if (checkout->exit_code != 0 || checkout->timed_out) {
+    publish_error(git_failure("checkout", *checkout));
+    co_return;
+  }
+
+  // Step 4: verify the content via the canonical tree digest (bounded
+  // local I/O on the resuming thread).
+  auto digest = tree_digest(fs, operation->repo_dir);
+  if (!digest) {
+    publish_error(digest.error());
+    co_return;
+  }
+  FetchResult result;
+  result.tree_digest = *digest;
+  session->result = std::move(result);
+  session->completed.store(true, std::memory_order_release);
+  session->flag.notify();
+}
+
+} // namespace cap::sources::detail
+
+namespace cap::sources {
+
+FetchAwaitable GitSourceFetcher::fetch_async(const FetchRequest &request,
+                                             const cap::core::StopToken &stop) const {
+  auto session = std::make_shared<detail::FetchSession>();
+  auto fail = [&](Diagnostic diagnostic) {
+    session->result = std::unexpected<Diagnostic>(std::move(diagnostic));
+    session->completed.store(true, std::memory_order_release);
+    FetchAwaitable awaitable;
+    awaitable.session_ = std::move(session);
+    return awaitable;
+  };
+  if (stop.is_stop_requested())
+    return fail(detail::make_diagnostic(
+        ErrorCode::cancellation,
+        "fetch cancelled for dependency " + request.name,
+        "clear the stop request and retry"));
+  if (request.pin.kind != SourcePinKind::Git)
+    return fail(detail::make_diagnostic(
+        ErrorCode::unsupported_capability,
+        "non-git pin on the git fetcher (dependency " + request.name + ")",
+        "use a git pin with this fetcher"));
+  if (request.pin.git_url.empty() || request.pin.git_rev.empty())
+    return fail(detail::make_diagnostic(
+        ErrorCode::invalid_input,
+        "git dependency without url or rev: " + request.name,
+        "declare the git url and rev"));
+
+  // Staging root for this operation (removed on failure, kept on success
+  // until the G3 store takes over). The pid prefix scopes cleanup to the
+  // fetching process.
+  const std::string pattern =
+      (std::filesystem::temp_directory_path() /
+       ("cap-git-fetch-" + std::to_string(::getpid()) + "-XXXXXX"))
+          .string();
+  std::vector<char> buffer(pattern.begin(), pattern.end());
+  buffer.push_back('\0');
+  char *made = ::mkdtemp(buffer.data());
+  if (made == nullptr) {
+    const int error = errno;
+    return fail(detail::make_diagnostic(
+        ErrorCode::transient_io,
+        std::string("staging directory: ") + std::strerror(error),
+        "check the temporary directory"));
+  }
+
+  auto operation = std::make_shared<detail::GitOperation>();
+  operation->url = request.pin.git_url;
+  operation->rev = request.pin.git_rev;
+  operation->work_dir = made;
+  operation->repo_dir = std::string(made) + "/repo";
+
+  // Start the driver: it runs until the first process await parks.
+  detail::FetchTask task =
+      detail::git_driver(operation, session, *runner_, *fs_, git_, stop);
+  task.handle.resume();
+  session->driver = std::make_shared<detail::FetchTask>(std::move(task));
+
+  FetchAwaitable awaitable;
+  awaitable.session_ = std::move(session);
+  return awaitable;
 }
 
 } // namespace cap::sources
