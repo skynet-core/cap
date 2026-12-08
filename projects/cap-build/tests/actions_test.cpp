@@ -21,6 +21,7 @@ int main() {
   assert(c && c->kind == ActionKind::compile);
   assert((c->arguments == std::vector<std::string>{
                               "/tools/gcc", "-std=c23", "-I", "/include dir",
+                              "-MD", "-MF", "/out/a.o.gcc.d",
                               "-c", "/src/a file.c", "-o", "/out/a.o"}));
   assert(c->directory == "/work dir" && c->inputs.front() == "/src/a file.c" &&
          c->outputs.front() == "/out/a.o");
@@ -28,13 +29,16 @@ int main() {
       {"/tools/g++", "/work", "/src/a.cpp", "/out/a.o", "c++26", {}, true});
   assert(cpp && (cpp->arguments == std::vector<std::string>{
                                        "/tools/g++", "-std=c++26", "-fmodules",
+                                       "-MD", "-MF", "/out/a.o.gcc.d",
                                        "-c", "/src/a.cpp", "-o", "/out/a.o"}));
   auto module = plan_compile(
       {"/tools/g++", "/work", "/src/a.cppm", "/out/a.o", "c++26", {}, true});
   assert(module && (module->arguments ==
                     std::vector<std::string>{"/tools/g++", "-std=c++26",
-                                             "-fmodules", "-x", "c++", "-c",
-                                             "/src/a.cppm", "-o", "/out/a.o"}));
+                                             "-fmodules", "-x", "c++",
+                                             "-MD", "-MF", "/out/a.o.gcc.d",
+                                             "-c", "/src/a.cppm", "-o",
+                                             "/out/a.o"}));
   auto archive = plan_archive(
       {"/tools/ar", "/work", "/out/lib.a", {"/out/one.o", "/out/two.o"}});
   assert(archive && archive->arguments[2] == "/out/lib.a" &&

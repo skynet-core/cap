@@ -423,3 +423,59 @@ execution-cache wiring frozen here before code:
 - Header-level invalidation (depfile prerequisites inside the key) is
   the follow-up slice's deliverable; until it lands the cache must not
   be enabled from the CLI (above).
+
+## Refinement — depfile prerequisites in the action key (2026-12-08, G3)
+
+The M1 planner contract is amended (recorded, not waived): `plan_compile`
+emits `-MD -MF <primary-output>.gcc.d` before `-c` — every compile
+action writes a GCC dependency report beside its object. The actions
+test goldens are updated; the compdb fixture harness synthesizes its
+own actions and is unaffected.
+
+`cap.build.native_binary` reserves each depfile path (direct child of
+the build directory; collision-checked against inputs/outputs/scan
+reports/mapper/terminal inputs through the reserved-report set) and the
+cache flow consumes it:
+
+- The cache layer (compile actions only) reads the action's depfile
+  when it exists and augments the keyed input set with its absolute
+  prerequisite paths not already declared inputs (deduplicated;
+  non-absolute prerequisites are invalid_input — fail closed; a
+  malformed depfile propagates the decoder's diagnostic; a missing
+  depfile means no prerequisites — first build).
+- Lookup computes the key over the augmented inputs (the previous
+  build's depfile); a miss executes and then publishes under the key
+  computed from the freshly written depfile (the complete key), so the
+  next build hits. A successful compile whose depfile is absent (GCC
+  anomaly) is NOT recorded — the next build misses and retries
+  (self-correcting).
+- Invalidation semantics: a header edit changes a prerequisite digest
+  -> the affected compile's key changes -> it recompiles; an unrelated
+  compile's key is unchanged -> it hits ("invalidates only affected
+  nodes"). The M2 decoder-ambiguity warning is addressed fail-closed:
+  an ambiguous decode yields prerequisite names that do not resolve to
+  files, and the digest read fails the build rather than serving a
+  stale hit.
+- System-header prerequisites are hashed like any other prerequisite
+  (correctness first; an mtime fast path is a future optimization).
+- CLI: the build flow enables the action cache at
+  `<build_root>/.action-cache` (created, then canonical); wiping the
+  build root yields a cold action cache while `<root>/.cap/store`
+  (the source CAS) survives — the Fixture 2 shape.
+
+GCC 16 emits additional module rules and `CXX_IMPORTS` lines for TUs
+importing a module (the plain module-mode TU keeps the classic
+single-rule report). The cache layer parses the FIRST complete rule of
+the report — the file prerequisites; the BMI/module metadata is already
+a declared action input — so the single-rule M2 decoder is unchanged.
+
+Module export compiles (declared outputs beyond the single object —
+the BMI beside it) keep depfile tracking OFF: GCC 16 writes their
+dependency reports with a multi-target continued target line
+(`object.o bmi.gcm:` across continuations) that the single-rule M2
+decoder does not read. They remain cached on their declared inputs
+(source, mapper, flags, BMI inputs — digested at lookup), so source /
+mapper / flag edits invalidate them; the recorded gap: header edits
+inside module interface units do not invalidate until depfile-format
+support lands (decoder extension or scan-report prerequisites — a
+follow-up decision, not waived silently).

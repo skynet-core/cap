@@ -333,10 +333,18 @@ plan_module_scan(const Action &action, std::string_view report_path) {
       return invalid("malformed compile include projection");
     i += 2;
   }
+  // Optional GCC dependency-report pair (planner refinement). The scan
+  // replaces dependency output with its own -fdeps flags, so the pair
+  // is validated here and excluded from the scan projection.
+  const std::size_t scan_end = i;
+  if (i + 2 < a.size() && a[i] == "-MD" && a[i + 1] == "-MF" &&
+      absolute(a[i + 2]))
+    i += 3;
   if (i + 4 != a.size() || a[i] != "-c" || a[i + 1] != action.inputs.front() ||
       a[i + 2] != "-o" || a[i + 3] != action.outputs.front())
     return invalid("compile action does not match canonical planner form");
-  std::vector<std::string> scan(a.begin(), a.begin() + static_cast<long>(i));
+  std::vector<std::string> scan(a.begin(),
+                                a.begin() + static_cast<long>(scan_end));
   scan.insert(scan.end(), {"-M", "-MF", "/dev/null", "-fdeps-format=p1689r5",
                            "-fdeps-target=" + action.outputs.front(),
                            "-fdeps-file=" + std::string(report_path),

@@ -130,6 +130,10 @@ struct ExecutionPlan {
   std::vector<std::string> artifacts;
   /// toolchain::HostToolchain — Probed explicit tools.
   toolchain::HostToolchain host;
+  /// fs::path — Action cache root (<build root>/.action-cache; created
+  /// and canonical; CONTRACTS.md "Refinement — depfile prerequisites in
+  /// the action key": the CLI enables the compile action cache here).
+  fs::path cache_root;
 };
 /// Convert a workspace member index to its stable archive identity.
 /// @param[in] index std::size_t — Index in the loaded workspace.
@@ -346,6 +350,8 @@ visible_modules(const std::set<std::size_t> &members,
 /// @param[in] runner const core::IProcessRunner& — Process adapter.
 /// @param[in] filesystem const core::IFileSystem& — Scan report reader and
 /// atomic private mapper writer.
+/// @param[in] cache_root const fs::path& — Action cache root
+/// (<build root>/.action-cache; the compile action cache).
 /// @return core::Result<std::vector<build::Action>> — Executed compile actions
 /// or diagnostic.
 /// @throws std::bad_alloc If allocation fails.
@@ -356,7 +362,9 @@ core::Result<std::vector<build::Action>>
 execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
                 const toolchain::HostToolchain &host,
                 const core::IProcessRunner &runner,
-                const core::IFileSystem &filesystem) {
+                const core::IFileSystem &filesystem,
+                const fs::path &cache_root) {
+  const std::string cache = cache_root.string();
   std::vector<build::Action> actions;
   std::map<std::size_t, build::ModuleMap> archives;
   for (const auto &item : prepared) {
@@ -382,7 +390,7 @@ execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
       auto result = build::run_native_archive(
           {directory.string(), host.tools.archiver, item.output,
            std::move(compiles), std::move(modules)},
-          runner, filesystem, regular);
+          runner, filesystem, regular, nullptr, &cache);
       if (!result)
         return std::unexpected(result.error());
       actions.insert(actions.end(), result->compile_actions.begin(),
@@ -394,8 +402,8 @@ execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
           directory.string(), host.tools.cpp_compiler,
           item.output,        std::move(compiles),
           item.links,         std::move(modules)};
-      auto result =
-          build::run_native_binary(request, runner, filesystem, regular);
+      auto result = build::run_native_binary(request, runner, filesystem,
+                                             regular, nullptr, &cache);
       if (!result)
         return std::unexpected(result.error());
       actions.insert(actions.end(), result->compile_actions.begin(),
@@ -581,6 +589,18 @@ prepare_outputs(const BuildOptions &options_value,
     return std::unexpected(
         invalid("cannot create private invocation directory"));
   const auto invocation = fs::path(reserved);
+  // Action cache root: <build root>/.action-cache (created, canonical;
+  // wiped with the build root, survives across invocations within it).
+  const fs::path cache_candidate = *root / ".action-cache";
+  std::error_code cache_ec;
+  fs::create_directories(cache_candidate, cache_ec);
+  if (cache_ec)
+    return std::unexpected(
+        invalid("cannot create the action cache directory"));
+  auto canonical_cache = fs::canonical(cache_candidate, cache_ec);
+  if (cache_ec)
+    return std::unexpected(
+        invalid("cannot canonicalize the action cache directory"));
   for (auto &item : prepared) {
     item.directory =
         !is_workspace && prepared.size() == 1
@@ -630,7 +650,7 @@ prepare_outputs(const BuildOptions &options_value,
   }
 
   return ExecutionPlan{std::move(prepared), invocation, std::move(artifacts),
-                       std::move(*host)};
+                       std::move(*host), std::move(canonical_cache)};
 }
 
 /// Stages the workspace dependency pipeline (CONTRACTS.md "Standalone
@@ -793,7 +813,8 @@ run_standalone(std::span<const std::string_view> args) {
     if (!plan)
       return std::unexpected(plan.error());
     auto actions = execute_targets(plan->targets, context->is_workspace,
-                                   plan->host, runner, filesystem);
+                                   plan->host, runner, filesystem,
+                                   plan->cache_root);
     if (!actions)
       return std::unexpected(actions.error());
     auto db = publish_database(*actions, plan->invocation, filesystem);

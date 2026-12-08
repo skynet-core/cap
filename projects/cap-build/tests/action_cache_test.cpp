@@ -189,6 +189,87 @@ int main(int argc, char **argv) {
       return 7;
   }
 
+  // Header invalidation: the source includes a header; editing the
+  // HEADER (not the source) invalidates the affected compile only.
+  {
+    const fs::path hdir = fs::path(scratch) / "header-app";
+    assert(fs::create_directory(hdir));
+    write_file(hdir / "common.h",
+               "static inline int common_value(void) { return 7; }\n");
+    write_file(hdir / "value.c",
+               "#include \"common.h\"\n"
+               "int value(void) { return common_value(); }\n");
+    write_file(hdir / "main.c",
+               "#include <stdio.h>\n"
+               "int value(void);\n"
+               "int main(void) { printf(\"hdr: %d\\n\", value()); "
+               "return 0; }\n");
+
+    cap::build::NativeBinaryRequest header_request;
+    header_request.directory = hdir.string();
+    header_request.link_driver = cxx;
+    header_request.executable = hdir.string() + "/header-app";
+    header_request.compiles.push_back({cxx, hdir.string(),
+                                       hdir.string() + "/value.c",
+                                       hdir.string() + "/value.o", "c17",
+                                       {}, false});
+    header_request.compiles.push_back({cxx, hdir.string(),
+                                       hdir.string() + "/main.c",
+                                       hdir.string() + "/main.o", "c17",
+                                       {}, false});
+
+    // Build A: miss (compile + link).
+    runner.calls = 0;
+    auto build_a = cap::build::run_native_binary(header_request, runner,
+                                                 filesystem, check_regular,
+                                                 nullptr, &cache);
+    if (!build_a) {
+      std::fprintf(stderr, "header build A failed: %s\n",
+                   build_a.error().message.c_str());
+      return 10;
+    }
+    assert(runner.calls == 3); // two compiles + the terminal link
+
+    // Build B: the header edit (source untouched) invalidates value.c.
+    write_file(hdir / "common.h",
+               "static inline int common_value(void) { return 8; }\n");
+    runner.calls = 0;
+    auto build_b = cap::build::run_native_binary(header_request, runner,
+                                                 filesystem, check_regular,
+                                                 nullptr, &cache);
+    if (!build_b) {
+      std::fprintf(stderr, "header build B failed: %s\n",
+                   build_b.error().message.c_str());
+      return 11;
+    }
+    assert(runner.calls == 2); // value.c recompiles; main.c still hits
+    {
+      cap::core::LocalProcessRunner direct;
+      cap::core::ProcessSpec spec;
+      spec.argv = {header_request.executable};
+      spec.cwd = hdir.string();
+      spec.env_allowlist = {"PATH"};
+      spec.timeout = std::chrono::seconds(30);
+      auto ran = direct.run(spec);
+      assert(ran && ran->exit_code == 0 &&
+             ran->stdout_text == "hdr: 8\n");
+      if (!ran || ran->exit_code != 0 || ran->stdout_text != "hdr: 8\n")
+        return 12;
+    }
+
+    // Build C: unchanged -> every compile hits.
+    runner.calls = 0;
+    auto build_c = cap::build::run_native_binary(header_request, runner,
+                                                 filesystem, check_regular,
+                                                 nullptr, &cache);
+    if (!build_c) {
+      std::fprintf(stderr, "header build C failed: %s\n",
+                   build_c.error().message.c_str());
+      return 13;
+    }
+    assert(runner.calls == 1); // the terminal only
+  }
+
   // Corrupted cache: a corrupted blob fails the build with the store's
   // integrity_failure before any artifact is reported.
   for (const auto &entry : fs::directory_iterator(cache))

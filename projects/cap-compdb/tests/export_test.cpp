@@ -43,12 +43,13 @@ int main() {
          *serialized ==
              "[{\"directory\":\"/tmp/build\",\"file\":\"/tmp/src "
              "space/quo\\\"te.cpp\",\"arguments\":[\"/usr/bin/"
-             "c++\",\"-std=c++26\",\"-c\",\"/tmp/src "
-             "space/quo\\\"te.cpp\",\"-o\",\"/tmp/build/out.o\"],\"output\":\"/"
-             "tmp/build/out.o\"},{\"directory\":\"/tmp/build\",\"file\":\"/tmp/"
-             "second.cpp\",\"arguments\":[\"/usr/bin/"
-             "c++\",\"-std=c++26\",\"-c\",\"/tmp/second.cpp\",\"-o\",\"/tmp/"
-             "build/second.o\",\"\"],\"output\":\"/tmp/build/second.o\"}]");
+             "c++\",\"-std=c++26\",\"-MD\",\"-MF\",\"/tmp/build/out.o.gcc"
+             ".d\",\"-c\",\"/tmp/src space/quo\\\"te.cpp\",\"-o\",\"/tmp/"
+             "build/out.o\"],\"output\":\"/tmp/build/out.o\"},{\"directory"
+             "\":\"/tmp/build\",\"file\":\"/tmp/second.cpp\",\"arguments"
+             "\":[\"/usr/bin/c++\",\"-std=c++26\",\"-MD\",\"-MF\",\"/tmp/"
+             "build/second.o.gcc.d\",\"-c\",\"/tmp/second.cpp\",\"-o\",\"/"
+             "tmp/build/second.o\",\"\"],\"output\":\"/tmp/build/second.o\"}]");
   assert(*cap::compdb::to_json({*link}) == "[]");
   assert(*cap::compdb::to_json({}) == "[]");
   auto malformed = *planned;

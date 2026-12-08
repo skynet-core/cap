@@ -19,6 +19,7 @@ export module cap.build.native_binary;
 
 import cap.build.action_key;
 import cap.build.actions;
+import cap.build.depfile;
 import cap.build.modules;
 import cap.build.plan;
 import cap.build.scheduler;
@@ -267,6 +268,25 @@ auto verify_compile_outputs(
     const std::function<cap::core::Status(const std::string &)> &check_output)
     -> cap::core::Status;
 
+/// The action's depfile prerequisites for the action cache (CONTRACTS.md
+/// "Refinement — depfile prerequisites in the action key").
+struct DepfilePrerequisites {
+  /// bool — True when the depfile was read (a missing depfile leaves
+  /// false: the first build, or a GCC anomaly after execution).
+  bool present = false;
+  /// std::vector<std::string> — Absolute prerequisite paths not already
+  /// declared inputs (deduplicated, depfile order).
+  std::vector<std::string> extra;
+};
+
+/// Forward declarations (defined below; the cache flow consumes them).
+auto depfile_prerequisites(
+    const Action &action, const cap::core::IFileSystem &filesystem)
+    -> cap::core::Result<DepfilePrerequisites>;
+auto input_digests(const Action &action,
+                   const cap::core::IFileSystem &filesystem)
+    -> cap::core::Result<std::vector<cap::core::Digest>>;
+
 /// Adapts immutable native actions to the concurrent scheduler and the
 /// optional action cache: direct process execution (run_action) then
 /// declared-output verification (verify_compile_outputs) — the M2
@@ -308,18 +328,30 @@ public:
   cap::core::Status execute(const Action &action,
                             const cap::core::StopToken &stop) const override {
     (void)stop;
+    // Only compile actions are cached (CONTRACTS.md "Frozen G3 slice —
+    // action identity + cache lookup"); the terminal always executes.
+    // Module export compiles (object + BMI outputs) keep depfile
+    // tracking off: GCC 16 writes their dependency reports with a
+    // multi-target continued target line the single-rule decoder does
+    // not read (CONTRACTS.md refinement — recorded gap: header edits
+    // inside module interface units await depfile-format support).
+    const bool cacheable = cache_root_ != nullptr &&
+                           action.kind == ActionKind::compile &&
+                           action.outputs.size() == 1;
     std::optional<cap::core::Digest> key;
-    if (cache_root_ != nullptr) {
-      // Input digests (fail closed on missing/unreadable inputs).
-      std::vector<cap::core::Digest> digests;
-      digests.reserve(action.inputs.size());
-      for (const auto &input : action.inputs) {
-        auto bytes = filesystem_.read(input);
-        if (!bytes)
-          return std::unexpected(bytes.error());
-        digests.push_back(cap::core::Digest::from_bytes(*bytes));
-      }
-      auto computed = compute_action_key(action, context_, digests);
+    if (cacheable) {
+      // Key over the declared inputs plus the previous build's depfile
+      // prerequisites (header-level invalidation).
+      auto prerequisites = depfile_prerequisites(action, filesystem_);
+      if (!prerequisites)
+        return std::unexpected(prerequisites.error());
+      Action keyed = action;
+      keyed.inputs.insert(keyed.inputs.end(), prerequisites->extra.begin(),
+                          prerequisites->extra.end());
+      auto digests = input_digests(keyed, filesystem_);
+      if (!digests)
+        return std::unexpected(digests.error());
+      auto computed = compute_action_key(keyed, context_, *digests);
       if (!computed)
         return std::unexpected(computed.error());
       key = *computed;
@@ -347,9 +379,26 @@ public:
     auto verified = verify_compile_outputs(action, check_);
     if (!verified)
       return verified;
-    if (cache_root_ != nullptr) {
-      // Miss: publish the executed outputs (atomic record publication;
-      // a publication failure propagates — fail closed).
+    if (cacheable) {
+      // Miss: publish under the COMPLETE key — the depfile the compiler
+      // just wrote extends the keyed inputs, so the next build hits. A
+      // successful compile whose depfile is absent (GCC anomaly) is not
+      // recorded: the next build misses and retries (self-correcting).
+      auto prerequisites = depfile_prerequisites(action, filesystem_);
+      if (!prerequisites)
+        return std::unexpected(prerequisites.error());
+      if (!prerequisites->present)
+        return {};
+      Action keyed = action;
+      keyed.inputs.insert(keyed.inputs.end(), prerequisites->extra.begin(),
+                          prerequisites->extra.end());
+      auto digests = input_digests(keyed, filesystem_);
+      if (!digests)
+        return std::unexpected(digests.error());
+      auto computed = compute_action_key(keyed, context_, *digests);
+      if (!computed)
+        return std::unexpected(computed.error());
+      // Atomic record publication; a failure propagates — fail closed.
       std::vector<cap::cache::CachedOutput> outputs;
       outputs.reserve(action.outputs.size());
       for (const auto &output : action.outputs) {
@@ -358,8 +407,8 @@ public:
           return std::unexpected(bytes.error());
         outputs.push_back(cap::cache::CachedOutput{std::move(*bytes), false});
       }
-      auto stored =
-          cap::cache::store_action_result(*cache_root_, *key, outputs, filesystem_);
+      auto stored = cap::cache::store_action_result(
+          *cache_root_, *computed, outputs, filesystem_);
       if (!stored)
         return std::unexpected(stored.error());
     }
@@ -387,6 +436,97 @@ private:
 auto to_bytes(std::string_view s) -> std::vector<std::byte> {
   const auto *first = reinterpret_cast<const std::byte *>(s.data());
   return std::vector<std::byte>(first, first + s.size());
+}
+
+/// Extracts the first complete rule from a GCC dependency report.
+///
+/// A rule ends at an LF not preceded by an odd backslash continuation.
+/// GCC 16 emits additional module rules and `CXX_IMPORTS` lines for TUs
+/// importing a module; the first rule carries the file prerequisites
+/// (the BMI/module metadata is already a declared action input).
+/// Single-rule reports extract to themselves (continuations included).
+/// @param[in] report std::string_view — Borrowed report bytes.
+/// @return std::string_view — The first rule including its terminator.
+auto first_depfile_rule(std::string_view report) -> std::string_view {
+  std::size_t pos = 0;
+  while (pos < report.size()) {
+    const std::size_t line_end = report.find('\n', pos);
+    if (line_end == std::string_view::npos)
+      return report; // unterminated: let the decoder fail closed
+    std::size_t backslashes = 0;
+    std::size_t scan = line_end;
+    while (scan > pos && report[scan - 1] == '\\') {
+      ++backslashes;
+      --scan;
+    }
+    const bool continuation = backslashes % 2 == 1;
+    const std::size_t next = line_end + 1;
+    if (!continuation)
+      // The first rule always starts at offset zero.
+      return report.substr(0, next);
+    pos = next;
+  }
+  return report;
+}
+
+/// Reads the action's depfile (<primary output>.gcc.d) and returns its
+/// prerequisite paths not already declared inputs. Missing depfile: not
+/// present, no error. Malformed depfile: the decoder's diagnostic
+/// (fail closed). Non-absolute prerequisite: invalid_input (the keyed
+/// digest read of a relative path would be cwd-dependent).
+/// @param[in] action const Action& — Planned compile action.
+/// @param[in] filesystem const cap::core::IFileSystem& — Borrowed reader.
+/// @return cap::core::Result<DepfilePrerequisites> — The prerequisites.
+auto depfile_prerequisites(
+    const Action &action, const cap::core::IFileSystem &filesystem)
+    -> cap::core::Result<DepfilePrerequisites> {
+  const std::string depfile = action.outputs.front() + ".gcc.d";
+  DepfilePrerequisites prerequisites;
+  auto report = filesystem.read(depfile);
+  if (!report) {
+    if (report.error().code == cap::core::ErrorCode::missing_resource)
+      return prerequisites; // first build (or anomaly): no prerequisites
+    return std::unexpected(report.error());
+  }
+  prerequisites.present = true;
+  const std::string text(reinterpret_cast<const char *>(report->data()),
+                         report->size());
+  // GCC 16 module TUs emit additional module rules after the file rule;
+  // parse the first complete rule (the file prerequisites).
+  auto parsed = cap::build::parse_gcc_depfile(
+      first_depfile_rule(text), action.outputs.front());
+  if (!parsed)
+    return std::unexpected(parsed.error());
+  for (const auto &prerequisite : *parsed) {
+    if (prerequisite.empty() || prerequisite.front() != '/')
+      return std::unexpected(failure(
+          ErrorCode::invalid_input, "depfile prerequisite is not absolute"));
+    if (std::find(action.inputs.begin(), action.inputs.end(),
+                  prerequisite) == action.inputs.end() &&
+        std::find(prerequisites.extra.begin(), prerequisites.extra.end(),
+                  prerequisite) == prerequisites.extra.end())
+      prerequisites.extra.push_back(prerequisite);
+  }
+  return prerequisites;
+}
+
+/// Digests every input of \p action through \p filesystem (fail closed).
+/// @param[in] action const Action& — Action whose inputs are hashed.
+/// @param[in] filesystem const cap::core::IFileSystem& — Borrowed reader.
+/// @return cap::core::Result<std::vector<cap::core::Digest>> — Ordered
+///         input digests.
+auto input_digests(const Action &action,
+                   const cap::core::IFileSystem &filesystem)
+    -> cap::core::Result<std::vector<cap::core::Digest>> {
+  std::vector<cap::core::Digest> digests;
+  digests.reserve(action.inputs.size());
+  for (const auto &input : action.inputs) {
+    auto bytes = filesystem.read(input);
+    if (!bytes)
+      return std::unexpected(bytes.error());
+    digests.push_back(cap::core::Digest::from_bytes(*bytes));
+  }
+  return digests;
 }
 
 /// Derives compile-to-compile scheduling edges from the scanned module
@@ -759,6 +899,13 @@ auto run_native(
         !valid_path(compile.source) || !child_of(directory, compile.output) ||
         !inputs.insert(compile.source).second ||
         !outputs.insert(compile.output).second)
+      return std::unexpected(failure(ErrorCode::invalid_input,
+                                     "invalid or colliding compile paths"));
+    // The dependency report is a reserved direct child (the cache layer
+    // consumes it; nothing may declare it as an input/output).
+    const std::string depfile = compile.output + ".gcc.d";
+    if (!valid_path(depfile) || !child_of(directory, depfile) ||
+        !report_names.insert(depfile).second)
       return std::unexpected(failure(ErrorCode::invalid_input,
                                      "invalid or colliding compile paths"));
     auto action = plan_compile(compile);

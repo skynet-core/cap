@@ -233,6 +233,10 @@ cap::core::Result<Action> plan_compile(const CompileRequest &r) {
     argv.insert(argv.end(), {"-x", "c++"});
   for (const auto &dir : r.include_dirs)
     argv.insert(argv.end(), {"-I", dir});
+  // Dependency report beside the object (CONTRACTS.md "Refinement —
+  // depfile prerequisites in the action key"); the cache layer consumes
+  // it for header-level invalidation.
+  argv.insert(argv.end(), {"-MD", "-MF", r.output + ".gcc.d"});
   argv.insert(argv.end(), {"-c", r.source, "-o", r.output});
   return Action{ActionKind::compile,
                 r.directory,

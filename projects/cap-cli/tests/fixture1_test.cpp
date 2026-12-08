@@ -430,6 +430,41 @@ int main() {
     assert(!again.artifacts.empty());
   }
 
+  // Fixture 2: frozen rebuild — committed lockfile, EMPTY build cache
+  // (the build root is wiped: outputs + action cache), intact verified
+  // source store: the build reproduces from the verified cache with the
+  // registry transport down.
+  {
+    fs::remove_all(root / ".cap" / "build");
+    const auto rebuilt = run_build(base_args);
+    assert(!rebuilt.artifacts.empty());
+    // The reproduced artifact runs and prints the expected output.
+    {
+      cap::core::LocalProcessRunner runner;
+      cap::core::ProcessSpec spec;
+      spec.argv = {rebuilt.artifacts.front()};
+      spec.env_allowlist = {"PATH", "HOME"};
+      spec.timeout = std::chrono::minutes(1);
+      auto result = runner.run(spec);
+      assert(result && result->exit_code == 0);
+      if (!result || result->exit_code != 0)
+        std::abort();
+      assert(result->stdout_text.find("fixture1 ok") != std::string::npos);
+    }
+    // A corrupted verified-cache entry fails the rebuild before any
+    // artifact is reported (the Fixture 2 rule).
+    write_file(root / ".cap" / "store" /
+                   ("sha256-" + artifact_digest.hex()),
+               "corrupted");
+    auto corrupted = cap::cli::run_standalone(base_args);
+    assert(!corrupted);
+    if (corrupted) {
+      std::fprintf(stderr, "corrupted store entry was accepted\n");
+      std::abort();
+    }
+    assert(corrupted.error().code == ErrorCode::integrity_failure);
+  }
+
   fs::remove_all(root);
   fs::remove_all(repo_root);
   fs::remove_all(index_path);
