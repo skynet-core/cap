@@ -60,7 +60,7 @@ BOOTSTRAP_PROBES_ROOT := $(BOOTSTRAP_ROOT)/bootstrap-probes
 BOOTSTRAP_MODULE_PROBE := projects/cap-bootstrap/tests/module_probe.cppm
 BOOTSTRAP_MODULE_PROBE_TEST := projects/cap-bootstrap/tests/module_probe_test.cpp
 
-.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-build test-depfile test-plan test-scheduler test-cli test-compdb bench-core bench-parser profile-core profile-parser
+.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-build test-depfile test-plan test-scheduler test-cli test-compdb bench-core bench-parser bench-scheduler profile-core profile-parser
 help:
 	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:
@@ -553,7 +553,7 @@ check: test
 	@sh tools/checks/no-blocking-sync.sh
 	@printf 'check: local tests complete. Sanitizer/coverage jobs today cover cap-core only (make sanitize, make core-coverage); whole-module extension is pending under GOAL-linux-pm-release.md G1+.\n'
 
-bench: bench-core bench-parser
+bench: bench-core bench-parser bench-scheduler
 
 bench-core: prerequisites
 	@set -eu; \
@@ -573,6 +573,18 @@ bench-parser: prerequisites
 	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-manifest/manifest.cppm' -o manifest.o; \
 	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-manifest/benchmarks/parser_bench.cpp' diagnostic.o manifest.o -o "$$dir/bin/parser_bench"; \
 	cd "$$dir/run" && "$$dir/bin/parser_bench" '$(WS_FIXTURE)/app/cap.toml'
+
+bench-scheduler: prerequisites
+	@set -eu; \
+	dir='$(BOOTSTRAP_ROOT)/bench/scheduler'; mkdir -p "$$dir/modules" "$$dir/bin"; \
+	cd "$$dir/modules" && for module in diagnostic stop_token; do \
+	  $(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/'$$module.cppm -o $$module.o || exit 1; \
+	done; \
+	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-build/actions.cppm' -o actions.o; \
+	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-build/plan.cppm' -o plan.o; \
+	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-build/scheduler.cppm' -o scheduler.o; \
+	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-build/benchmarks/scheduler_bench.cpp' diagnostic.o stop_token.o actions.o plan.o scheduler.o -o "$$dir/bin/scheduler_bench"; \
+	"$$dir/bin/scheduler_bench"
 
 profile: profile-core profile-parser
 
