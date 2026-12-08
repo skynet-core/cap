@@ -225,3 +225,17 @@ digest verification → lockfile → build). Frozen before implementation:
   this slice).
 - Standalone (non-workspace) builds are unchanged (their dependency
   declarations remain unsupported, as before).
+
+## Frozen G4 slice — test command (2026-12-08)
+
+`cap test [--manifest-path PATH] --cxx PATH` (cap.cli.test_command):
+the Fixture 4 entry point. The --cxx tool path is required and absolute
+(the house tool-path rule); --manifest-path is optional (the invocation
+directory otherwise; a cap.toml path resolves to its directory). The
+command loads the workspace, runs every discovered test through
+cap.test (projects/cap-test/CONTRACTS.md "Frozen G4 slice — cap test
+runner"), prints one line per target (PASS/FAIL + member/name + binary
+or the failure's first line) and exits zero only when every target
+passed. A workspace without test targets reports "(no test targets)"
+and exits zero. No other flags in this slice; unknown/repeated/malformed
+flags are invalid_input.

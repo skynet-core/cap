@@ -23,3 +23,45 @@ Every public API has documented pre/postconditions, unit and integration tests, 
 
 ## Exhaustive planned type inventory
 See [API.md](API.md). Every type there requires a public contract and verification before merge.
+
+## Frozen G4 slice — cap test runner (2026-12-08)
+
+The first implemented slice of `cap.test` (cap-test.cppm): the
+Fixture 4 observable — run a consumer's `*_test.cpp` targets
+(including host-platform-suffixed ones), report per-target pass/fail,
+exit non-zero on any failure, workspace-wide. No manifest grammar
+change: test targets are discovered by convention, not declared.
+
+- Discovery: under each workspace member root (or the package root
+  for a standalone package), every regular `*.cpp` source whose stem
+  ends with `_test`, optionally followed by host-accepted platform
+  suffixes — `_linux`, `_x86_64`, `_amd64` (mirroring the manifest
+  selector's canonical suffix order: arch suffix then OS suffix);
+  other OS suffixes and `arm64` are skipped; source-file aliases are
+  rejected fail-closed (the canonicalized child must equal the lexical
+  path); filesystem errors propagate. Results are deterministic:
+  member order, then bytewise path order.
+- Build: each discovered test is one self-contained C++ translation
+  unit — a single driver invocation `{cxx, -std=<member language.cpp
+  or c++26 when undeclared>, <source>, -o, <build>/cap-test/<member>-<name>}`
+  (compile+link in one process; no planner/dev-dependency integration
+  in this slice — recorded). The build directory is created before any
+  test runs; a build failure marks that target failed and does not
+  stop the others.
+- Run: each built binary runs with a fixed 60-second bound through the
+  injected process runner; exit zero = passed, non-zero exit or
+  timeout = failed; stdout+stderr are captured for the report (never
+  interpreted as a framework protocol — the runner is
+  framework-neutral; the repo's assert-based main style is the norm).
+- Report/order: one result per discovered test in discovery order
+  {name, member, binary path, passed, output}; the command exits zero
+  only when every target passed.
+- CLI: `cap test [--manifest-path PATH] --cxx PATH` (cxx absolute,
+  required — the house tool-path rule; manifest-path optional, the
+  invocation directory otherwise). Workspace mode runs every member's
+  tests; standalone mode runs the package's. The command prints one
+  line per target (PASS/FAIL + name + binary or diagnostic) and exits
+  non-zero on any failure.
+- Dependencies: cap.test -> cap.core.{diagnostic, filesystem,
+  process, stop_token}, cap.workspace, cap.manifest (member metadata);
+  the CLI -> cap.test.

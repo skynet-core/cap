@@ -1,0 +1,136 @@
+// cap-cli test command: `cap test` (G4 Fixture 4).
+// Normative contract: projects/cap-cli/CONTRACTS.md ("Frozen G4 slice —
+// test command") + projects/cap-test/CONTRACTS.md ("Frozen G4 slice —
+// cap test runner"). Parses the minimal option set (--cxx required
+// absolute; --manifest-path optional), loads the workspace, runs every
+// discovered test through cap.test and renders one report line per
+// target. The command exits zero only when every target passed.
+module;
+
+#include <expected>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+export module cap.cli.test_command;
+
+import cap.core.diagnostic;
+import cap.core.filesystem;
+import cap.core.process;
+import cap.test;
+import cap.workspace;
+
+export namespace cap::cli {
+
+/// Owned result of one `cap test` invocation.
+struct TestCommandOutput {
+  /// std::vector<std::string> — One report line per discovered target
+  /// (PASS/FAIL + qualification + binary or failure output).
+  std::vector<std::string> lines;
+  /// bool — True only when every target passed (the exit-code source).
+  bool all_passed = false;
+};
+
+/// Runs the test command.
+/// @param[in] args std::span<const std::string_view> — Command arguments
+///        after "test" (--cxx PATH required absolute; --manifest-path
+///        PATH optional).
+/// @return core::Result<TestCommandOutput> — The report or a diagnostic.
+/// @throws std::bad_alloc If constructing results fails.
+/// @throws std::length_error If owned storage exceeds its maximum size.
+/// @throws std::filesystem::filesystem_error If path operations throw.
+core::Result<TestCommandOutput> run_test_command(
+    std::span<const std::string_view> args);
+
+} // namespace cap::cli
+
+namespace cap::cli {
+namespace {
+
+/// Builds an invalid-input diagnostic.
+/// @param[in] message std::string — Stable reason text.
+/// @return core::Diagnostic — Error-severity invalid_input diagnostic.
+core::Diagnostic test_invalid(std::string message) {
+  return {core::ErrorCode::invalid_input, core::Severity::error,
+          std::move(message), {}, {}, {}};
+}
+
+} // namespace
+
+core::Result<TestCommandOutput> run_test_command(
+    std::span<const std::string_view> args) {
+  std::optional<std::string> cxx;
+  std::optional<std::string> manifest_path;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const auto flag = args[i];
+    std::optional<std::string> *value = nullptr;
+    if (flag == "--cxx")
+      value = &cxx;
+    else if (flag == "--manifest-path")
+      value = &manifest_path;
+    else
+      return std::unexpected(test_invalid("unknown flag: " +
+                                          std::string(flag)));
+    if (value->has_value())
+      return std::unexpected(
+          test_invalid("repeated flag: " + std::string(flag)));
+    if (++i == args.size() || args[i].empty() ||
+        args[i].find('\0') != std::string_view::npos ||
+        args[i].starts_with("--"))
+      return std::unexpected(
+          test_invalid("missing or invalid value: " + std::string(flag)));
+    *value = std::string(args[i]);
+  }
+  if (!cxx)
+    return std::unexpected(test_invalid("--cxx is required"));
+  if (!cxx->starts_with("/"))
+    return std::unexpected(
+        test_invalid("tool path must be absolute: --cxx"));
+
+  // The workspace root: the manifest path's directory (or file's
+  // parent), else the invocation directory.
+  namespace fs = std::filesystem;
+  fs::path start = fs::current_path();
+  if (manifest_path) {
+    fs::path candidate(*manifest_path);
+    start = candidate.filename() == "cap.toml" ? candidate.parent_path()
+                                               : candidate;
+  }
+  core::LocalFileSystem filesystem;
+  auto loaded = cap::workspace::load_workspace(start.string(), filesystem);
+  if (!loaded)
+    return std::unexpected(loaded.error());
+
+  core::LocalProcessRunner runner;
+  auto results = cap::test::run_tests(*loaded, *cxx,
+                                      loaded->root + "/.cap", filesystem,
+                                      runner);
+  if (!results)
+    return std::unexpected(results.error());
+
+  TestCommandOutput output;
+  output.all_passed = true;
+  if (results->empty())
+    output.lines.emplace_back("(no test targets)");
+  for (const auto &result : *results) {
+    if (result.passed) {
+      output.lines.push_back("PASS " + result.member + "/" + result.name +
+                             " (" + result.binary + ")");
+    } else {
+      output.all_passed = false;
+      std::string detail = result.output;
+      const auto newline = detail.find('\n');
+      if (newline != std::string::npos)
+        detail.erase(newline);
+      output.lines.push_back("FAIL " + result.member + "/" + result.name +
+                             (detail.empty() ? std::string()
+                                             : ": " + detail));
+    }
+  }
+  return output;
+}
+
+} // namespace cap::cli

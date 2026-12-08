@@ -5,14 +5,29 @@
 
 import cap.core.diagnostic;
 import cap.cli.standalone;
+import cap.cli.test_command;
 
-/// Dispatch the build command and render help, paths or a diagnostic.
+/// Dispatch the build or test command and render help, paths or a diagnostic.
 /// @param[in] argc int — Number of process argument pointers.
 /// @param[in] argv char** — Process arguments, valid through the call.
-/// @return int — Zero on success, one on invalid command or build diagnostic.
+/// @return int — Zero on success, one on invalid command or build/test
+/// failure.
 /// @throws std::bad_alloc If constructing argument views or results fails.
 /// @throws std::exception If a dependency throws an untranslated exception.
 int main(int argc, char **argv) {
+  if (argc >= 2 && std::string_view(argv[1]) == "test") {
+    std::vector<std::string_view> args;
+    for (int i = 2; i < argc; ++i)
+      args.emplace_back(argv[i]);
+    auto result = cap::cli::run_test_command(args);
+    if (!result) {
+      std::cerr << result.error().format() << '\n';
+      return 1;
+    }
+    for (const auto &line : result->lines)
+      std::cout << line << '\n';
+    return result->all_passed ? 0 : 1;
+  }
   if (argc < 2 || std::string_view(argv[1]) != "build") {
     cap::core::Diagnostic error;
     error.code = cap::core::ErrorCode::invalid_input;
