@@ -23,3 +23,37 @@ Every public API has documented pre/postconditions, unit and integration tests, 
 
 ## Exhaustive planned type inventory
 See [API.md](API.md). Every type there requires a public contract and verification before merge.
+
+## Frozen G2 slice — source adapters and fetch pipeline (2026-12-08)
+
+The G2 fetch slice acquires resolved dependencies over the awaitable
+process contract (cap.core.process, ADR-0027). Frozen here before
+implementation:
+
+- `ISourceFetcher` (injected interface): fetches one resolved dependency
+  into the content-addressed local store (the G3 cache integration point)
+  and returns the verified digest. No hidden globals; adapters are
+  constructed per runner instance and injected (DIP).
+- Path source: canonicalize the declared workspace-relative path, reject
+  any escape from the workspace root (containment per the ADR-0020 suffix
+  grammar), and hash the exact member manifest and tree bytes per the
+  lock/checksum rules.
+- Git source: invoke the pinned git CLI as a direct-argv process through
+  `run_async` (never a shell, per the cap-core process contract); resolve
+  the declared rev (commit/tag/branch) to an immutable full commit SHA —
+  FEATURE-CATALOG's "resolved to immutable revision"; checkout into the
+  fetch store; an unresolvable rev is `missing_resource`.
+- Registry source (read-only): HTTP(S) GET against a registry base URL,
+  exercised against a local fixture server only (no real registry, no
+  production credentials); artifacts are verified against declared
+  digests; transport failures are `transient_io`; digest mismatch is
+  `integrity_failure`; no plaintext fallback.
+- Every fetch verifies its digest before the artifact counts as available
+  (goal acceptance fixture); `StopToken` cancellation terminates in-flight
+  processes and closes transfers; partial downloads are never published.
+- Determinism: store layout and artifact naming are versioned and
+  canonical; repeated fetches of identical inputs produce byte-identical
+  store entries.
+- Out of scope for this slice: authentication beyond fixture patterns,
+  registry publishing, plugin-mediated library imports (ADR-0010), cache
+  garbage collection (G3).

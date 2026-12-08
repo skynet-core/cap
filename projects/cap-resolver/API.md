@@ -2,12 +2,21 @@
 
 **Purpose:** Version/feature solving and override precedence.
 
-**Status:** proposed interfaces. No signatures below should be considered an implemented or ABI-stable API.
+**Status:** proposed interfaces, except the frozen G2 slice (`cap.resolver`:
+SemVer + source-pinned resolution, see CONTRACTS.md "Frozen G2 slice"). No
+signatures below should be considered an implemented or ABI-stable API.
 
 ## Component and class inventory
 
 | Type | Kind | Planned methods / fields |
 |---|---|---|
+| `Version` | value (frozen G2) | SemVer 2.7.0: `parse()`, `to_string()`, precedence operators (build metadata ignored for precedence) |
+| `Requirement` | value (frozen G2) | `parse()`, `matches(Version)`; frozen token subset `* = ^ ~ > >= < <=` + conjunctions |
+| `SourceKind` | enum (frozen G2) | `Workspace, Path, Git, Registry` |
+| `Dependency` | value (frozen G2) | `name, kind, requirement, path, git_url, git_rev, registry` |
+| `Candidate` | value (frozen G2) | `name, version` — injected candidate index entries |
+| `ResolvedDependency` | value (frozen G2) | `name, version (optional), kind, path, git_url, git_rev, registry` — input-order output entries |
+| `resolve` | function (frozen G2) | `(dependencies, workspace_members, candidates) -> Result<vector<ResolvedDependency>>`; pure, concurrent-safe |
 | `VersionRequirement` | value | `parse(), matches(version)` |
 | `PackageResolver` | service | `resolve(request,source_index)->Result<Resolution>` |
 | `FeatureResolver` | service | `unify(package_graph,requested)->FeatureGraph` |
