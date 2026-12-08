@@ -60,9 +60,9 @@ BOOTSTRAP_PROBES_ROOT := $(BOOTSTRAP_ROOT)/bootstrap-probes
 BOOTSTRAP_MODULE_PROBE := projects/cap-bootstrap/tests/module_probe.cppm
 BOOTSTRAP_MODULE_PROBE_TEST := projects/cap-bootstrap/tests/module_probe_test.cpp
 
-.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean
+.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-build test-cli test-compdb bench-core bench-parser profile-core profile-parser
 help:
-	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean'
+	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:
 	@command -v $(GIT) >/dev/null || { echo 'ERROR: git is required' >&2; exit 1; }
 	@command -v $(CXX) >/dev/null || { echo 'ERROR: C++ compiler is required' >&2; exit 1; }
@@ -264,7 +264,228 @@ self-host:
 	@echo 'ERROR: self-host stage-2 build and stage comparison are not implemented.' >&2
 	@exit 1
 
-test check coverage bench profile install: bootstrap
+# ---------------------------------------------------------------------------
+# Local verification runner.
+# Owner direction 2026-12-08: GitHub Actions CI is disabled (see
+# .github/workflows-disabled/); every check runs locally on the exact
+# candidate. See docs/QUALITY.md and docs/GOAL-linux-pm-release.md.
+# The pinned toolchain paths are host-specific; override on the command
+# line, e.g.:  make CC=/usr/bin/gcc CXX=/usr/bin/g++ test
+# ---------------------------------------------------------------------------
+# Tool paths passed to tests must be absolute (the toolchain probe rejects
+# relative names); resolve through PATH at parse time.
+CLANGD ?= $(shell command -v clangd 2>/dev/null)
+AR_TOOL ?= $(shell command -v ar 2>/dev/null)
+BOOST_INC := $(abspath $(BOOST_PREFIX))/include
+BOOST_JSON_LIB := $(abspath $(BOOST_PREFIX))/lib/libboost_json.a
+TEST_DIR := $(BOOTSTRAP_ROOT)/test
+TEST_MODULES_DIR := $(TEST_DIR)/modules
+TEST_BIN := $(TEST_DIR)/bin
+WS_FIXTURE := $(CURDIR)/projects/cap-compdb/fixtures/workspace
+ACTIONS_FIXTURE := $(CURDIR)/projects/cap-build/tests/fixtures/actions-smoke
+DIAMOND_FIXTURE := $(CURDIR)/projects/cap-build/tests/fixtures/link-diamond
+NATIVE_BIN_FIXTURE := $(CURDIR)/projects/cap-build/tests/fixtures/native-binary
+STANDALONE_FIXTURE := $(CURDIR)/projects/cap-cli/tests/fixtures/native-standalone
+
+# zlib SDK operand for the link-diamond fixtures; leaf_left.c calls
+# zlibVersion, so the link needs a real zlib. Override on other hosts.
+ZLIB_SDK ?= $(firstword $(wildcard /usr/lib/libz.so /lib/x86_64-linux-gnu/libz.so /usr/lib/x86_64-linux-gnu/libz.so))
+
+# Order matters: GCC requires each module interface to be compiled after
+# every module it imports (BMI must exist before the importer compiles).
+AMP_TEST_MODULES := \
+  projects/cap-core/diagnostic.cppm projects/cap-core/clock.cppm \
+  projects/cap-core/stop_token.cppm projects/cap-core/digest.cppm \
+  projects/cap-core/logger.cppm projects/cap-core/filesystem.cppm \
+  projects/cap-core/process.cppm projects/cap-manifest/manifest.cppm \
+  projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
+  projects/cap-workspace/dependencies.cppm projects/cap-toolchain/host.cppm \
+  projects/cap-build/actions.cppm projects/cap-build/modules.cppm \
+  projects/cap-build/native_binary.cppm projects/cap-compdb/src/compdb.cppm \
+  projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm \
+  projects/cap-cli/standalone.cppm
+AMP_TEST_OBJECTS := $(addprefix $(TEST_MODULES_DIR)/,$(patsubst %.cppm,%.o,$(notdir $(AMP_TEST_MODULES))))
+
+# Compile one test translation unit against the shared module cache (the
+# BMI cache is cwd-relative, exactly like core-test) and link it.
+define cap_test_build
+cd '$(TEST_MODULES_DIR)' && $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' '$(CURDIR)/$(1)' $(AMP_TEST_OBJECTS) '$(BOOST_JSON_LIB)' -o '$(TEST_BIN)/$(2)'
+endef
+
+test-modules: prerequisites
+	@test -f '$(BOOST_STAMP)' && test -f '$(BOOST_JSON_LIB)' || { echo 'ERROR: verified pinned Boost install missing; run make boost-build with the verified BOOST_VERSION/BOOST_COMMIT pin first' >&2; exit 1; }
+	@mkdir -p '$(TEST_MODULES_DIR)' '$(TEST_BIN)' '$(TEST_DIR)/scratch'
+	@cd '$(TEST_MODULES_DIR)' && for src in $(AMP_TEST_MODULES); do \
+	  obj=$${src##*/}; obj=$${obj%.cppm}.o; \
+	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/'$$src -o "$$obj" || exit 1; \
+	done
+	@echo 'test-modules: built $(words $(AMP_TEST_MODULES)) module interfaces in $(TEST_MODULES_DIR)'
+
+test-core: core-test
+
+test-bootstrap: test-modules bootstrap-probes
+	@set -eu; \
+	cd '$(TEST_MODULES_DIR)' && $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/bootstrap/stage_status.cppm' -o stage_status.cppm.o; \
+	cd '$(TEST_MODULES_DIR)' && $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' -c '$(CURDIR)/bootstrap/stage_status.cpp' -o stage_status.cpp.o; \
+	cd '$(TEST_MODULES_DIR)' && $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' '$(CURDIR)/projects/cap-bootstrap/tests/stage_status_test.cpp' stage_status.cppm.o stage_status.cpp.o '$(BOOST_JSON_LIB)' -o '$(TEST_BIN)/stage_status_test'; \
+	'$(TEST_BIN)/stage_status_test'; \
+	printf 'PASS cap-bootstrap: stage_status_test (module_probe via bootstrap-probes)\n'
+
+test-manifest: test-modules
+	@set -eu; \
+	$(call cap_test_build,projects/cap-manifest/tests/manifest_test.cpp,manifest_test); \
+	'$(TEST_BIN)/manifest_test' '$(WS_FIXTURE)'; \
+	printf 'PASS cap-manifest: manifest_test\n'; \
+	$(call cap_test_build,projects/cap-manifest/tests/sources_test.cpp,sources_test); \
+	scratch=$$(mktemp -d '$(TEST_DIR)/scratch/manifest.XXXXXXXX'); \
+	'$(TEST_BIN)/sources_test' "$$scratch" '$(WS_FIXTURE)'; \
+	printf 'PASS cap-manifest: sources_test\n'
+
+test-workspace: test-modules
+	@set -eu; \
+	$(call cap_test_build,projects/cap-workspace/tests/workspace_test.cpp,workspace_test); \
+	root=$$(mktemp -u '$(TEST_DIR)/scratch/ws-root.XXXXXXXX'); \
+	'$(TEST_BIN)/workspace_test' "$$root" '$(WS_FIXTURE)'; \
+	printf 'PASS cap-workspace: workspace_test\n'; \
+	$(call cap_test_build,projects/cap-workspace/tests/dependencies_test.cpp,dependencies_test); \
+	root=$$(mktemp -u '$(TEST_DIR)/scratch/deps-root.XXXXXXXX'); \
+	'$(TEST_BIN)/dependencies_test' "$$root" '$(WS_FIXTURE)'; \
+	printf 'PASS cap-workspace: dependencies_test\n'
+
+test-toolchain: test-modules
+	@set -eu; \
+	$(call cap_test_build,projects/cap-toolchain/tests/host_test.cpp,host_test); \
+	'$(TEST_BIN)/host_test' '$(CC)' '$(CXX)' '$(AR_TOOL)'; \
+	printf 'PASS cap-toolchain: host_test\n'; \
+	$(call cap_test_build,projects/cap-toolchain/tests/system_libraries_test.cpp,system_libraries_test); \
+	out=$$(mktemp -u '$(TEST_DIR)/scratch/syslib-out.XXXXXXXX'); \
+	'$(TEST_BIN)/system_libraries_test' '$(CC)' '$(CXX)' '$(AR_TOOL)' "$$out"; \
+	printf 'PASS cap-toolchain: system_libraries_test\n'
+
+test-build: test-modules
+	@set -eu; \
+	test -n '$(ZLIB_SDK)' && test -f '$(ZLIB_SDK)' || { echo 'ERROR: no zlib SDK found for the link-diamond fixtures; set ZLIB_SDK' >&2; exit 1; }; \
+	test -n '$(AR_TOOL)' && test -x '$(AR_TOOL)' || { echo 'ERROR: archiver not found; set AR_TOOL to an absolute path' >&2; exit 1; }; \
+	test -n '$(CLANGD)' && test -x '$(CLANGD)' || { echo 'ERROR: clangd not found; set CLANGD to an absolute path' >&2; exit 1; }; \
+	s='$(TEST_DIR)/scratch'; \
+	$(call cap_test_build,projects/cap-build/tests/actions_test.cpp,actions_test); \
+	'$(TEST_BIN)/actions_test'; printf 'PASS cap-build: actions_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/link_inputs_test.cpp,link_inputs_test); \
+	'$(TEST_BIN)/link_inputs_test'; printf 'PASS cap-build: link_inputs_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/modules_test.cpp,modules_test); \
+	'$(TEST_BIN)/modules_test'; printf 'PASS cap-build: modules_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/native_archive_test.cpp,native_archive_test); \
+	'$(TEST_BIN)/native_archive_test'; printf 'PASS cap-build: native_archive_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/native_binary_test.cpp,native_binary_test); \
+	'$(TEST_BIN)/native_binary_test'; printf 'PASS cap-build: native_binary_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/actions_smoke_test.cpp,actions_smoke_test); \
+	'$(TEST_BIN)/actions_smoke_test' '$(CXX)' '$(CC)' '$(AR_TOOL)' '$(ACTIONS_FIXTURE)'; \
+	printf 'PASS cap-build: actions_smoke_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/link_diamond_test.cpp,link_diamond_test); \
+	'$(TEST_BIN)/link_diamond_test' '$(CC)' '$(AR_TOOL)' '$(DIAMOND_FIXTURE)' '$(ZLIB_SDK)'; \
+	printf 'PASS cap-build: link_diamond_test\n'; \
+	scan=$$(mktemp -d "$$s/scan.XXXXXXXX"); \
+	(cd "$$scan" && $(CXX) -std=c++26 -fmodules -x c++ -c '$(WS_FIXTURE)/lib/src/fixture.cpp' -o provider.o); \
+	(cd "$$scan" && $(CXX) -std=c++26 -fmodules -x c++ -M -MF /dev/null -fdeps-format=p1689r5 -fdeps-target="$$scan/provider.o" -fdeps-file="$$scan/provider.json" '$(WS_FIXTURE)/lib/src/fixture.cpp'); \
+	(cd "$$scan" && $(CXX) -std=c++26 -fmodules -M -MF /dev/null -fdeps-format=p1689r5 -fdeps-target="$$scan/second.o" -fdeps-file="$$scan/importer.json" '$(WS_FIXTURE)/app/src space/second.cpp'); \
+	$(call cap_test_build,projects/cap-build/tests/modules_gcc_smoke_test.cpp,modules_gcc_smoke_test); \
+	'$(TEST_BIN)/modules_gcc_smoke_test' "$$scan/provider.json" "$$scan/provider.o" "$$scan/importer.json" "$$scan/second.o"; \
+	printf 'PASS cap-build: modules_gcc_smoke_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/module_mapper_gcc_smoke_test.cpp,module_mapper_gcc_smoke_test); \
+	scratch=$$(mktemp -u "$$s/mapper.XXXXXXXX"); \
+	'$(TEST_BIN)/module_mapper_gcc_smoke_test' '$(CXX)' '$(CLANGD)' '$(WS_FIXTURE)' "$$scratch"; \
+	printf 'PASS cap-build: module_mapper_gcc_smoke_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/native_archive_gcc_smoke_test.cpp,native_archive_gcc_smoke_test); \
+	dir=$$(mktemp -u "$$s/archive.XXXXXXXX"); \
+	'$(TEST_BIN)/native_archive_gcc_smoke_test' '$(CC)' '$(CXX)' '$(AR_TOOL)' "$$dir" '$(STANDALONE_FIXTURE)'; \
+	printf 'PASS cap-build: native_archive_gcc_smoke_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/native_binary_gcc_smoke_test.cpp,native_binary_gcc_smoke_test); \
+	dir=$$(mktemp -u "$$s/native-bin.XXXXXXXX"); \
+	'$(TEST_BIN)/native_binary_gcc_smoke_test' '$(CC)' '$(CXX)' "$$dir" '$(NATIVE_BIN_FIXTURE)'; \
+	printf 'PASS cap-build: native_binary_gcc_smoke_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/native_binary_link_gcc_smoke_test.cpp,native_binary_link_gcc_smoke_test); \
+	scratch=$$(mktemp -d "$$s/link.XXXXXXXX"); \
+	'$(TEST_BIN)/native_binary_link_gcc_smoke_test' '$(CC)' '$(CXX)' '$(AR_TOOL)' '$(DIAMOND_FIXTURE)' '$(ZLIB_SDK)' "$$scratch"; \
+	printf 'PASS cap-build: native_binary_link_gcc_smoke_test\n'; \
+	$(call cap_test_build,projects/cap-build/tests/native_workspace_modules_gcc_smoke_test.cpp,native_workspace_modules_gcc_smoke_test); \
+	scratch=$$(mktemp -u "$$s/wsms.XXXXXXXX"); \
+	'$(TEST_BIN)/native_workspace_modules_gcc_smoke_test' '$(CC)' '$(CXX)' '$(AR_TOOL)' '$(CLANGD)' '$(WS_FIXTURE)' "$$scratch"; \
+	printf 'PASS cap-build: native_workspace_modules_gcc_smoke_test\n'
+
+test-cli: test-modules
+	@set -eu; \
+	$(call cap_test_build,projects/cap-cli/tests/build_options_test.cpp,build_options_test); \
+	root=$$(mktemp -u '$(TEST_DIR)/scratch/bo-root.XXXXXXXX'); \
+	'$(TEST_BIN)/build_options_test' '$(WS_FIXTURE)' "$$root"; \
+	printf 'PASS cap-cli: build_options_test\n'; \
+	$(call cap_test_build,projects/cap-cli/tests/standalone_test.cpp,standalone_test); \
+	'$(TEST_BIN)/standalone_test' '$(CC)' '$(CXX)' '$(AR_TOOL)'; \
+	printf 'PASS cap-cli: standalone_test\n'; \
+	$(call cap_test_build,projects/cap-cli/tests/workspace_targets_test.cpp,workspace_targets_test); \
+	'$(TEST_BIN)/workspace_targets_test' '$(WS_FIXTURE)'; \
+	printf 'PASS cap-cli: workspace_targets_test\n'
+
+test-compdb: test-modules
+	@set -eu; \
+	$(call cap_test_build,projects/cap-compdb/tests/export_test.cpp,export_test); \
+	'$(TEST_BIN)/export_test'; \
+	printf 'PASS cap-compdb: export_test\n'; \
+	$(call cap_test_build,projects/cap-compdb/tests/publication_test.cpp,publication_test); \
+	empty=$$(mktemp -d '$(TEST_DIR)/scratch/pub.XXXXXXXX'); \
+	'$(TEST_BIN)/publication_test' "$$empty"; \
+	printf 'PASS cap-compdb: publication_test\n'; \
+	$(call cap_test_build,projects/cap-compdb/tests/planned_fixture_test.cpp,planned_fixture_test); \
+	CAP_TEST_CXX='$(CXX)' CAP_TEST_CLANGD='$(CLANGD)' python3 '$(CURDIR)/projects/cap-compdb/tests/planned_fixture_test.py' '$(TEST_BIN)/planned_fixture_test'; \
+	printf 'PASS cap-compdb: planned_fixture_test (generator + compile + clangd check)\n'; \
+	CAP_TEST_CXX='$(CXX)' CAP_TEST_AR='$(AR_TOOL)' python3 '$(CURDIR)/projects/cap-compdb/fixtures/fixture_test.py'; \
+	printf 'PASS cap-compdb: reference fixture harness\n'
+
+test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-build test-cli test-compdb
+	@printf 'test: all local suites passed\n'
+
+check: test
+	@printf 'check: local tests complete. Sanitizer/coverage jobs today cover cap-core only (make sanitize, make core-coverage); whole-module extension is pending under GOAL-linux-pm-release.md G1+.\n'
+
+bench: bench-core bench-parser
+
+bench-core: prerequisites
+	@set -eu; \
+	dir='$(BOOTSTRAP_ROOT)/bench/core'; mkdir -p "$$dir/modules" "$$dir/bin"; \
+	cd "$$dir/modules" && for module in diagnostic digest process; do \
+	  $(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/'$$module.cppm -o $$module.o || exit 1; \
+	done; \
+	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-core/benchmarks/core_bench.cpp' diagnostic.o digest.o process.o -o "$$dir/bin/core_bench"; \
+	"$$dir/bin/core_bench"
+
+bench-parser: prerequisites
+	@set -eu; \
+	dir='$(BOOTSTRAP_ROOT)/bench/parser'; mkdir -p "$$dir/modules" "$$dir/bin" "$$dir/run"; \
+	cd "$$dir/modules" && for module in diagnostic; do \
+	  $(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/'$$module.cppm -o $$module.o || exit 1; \
+	done; \
+	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-manifest/manifest.cppm' -o manifest.o; \
+	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-manifest/benchmarks/parser_bench.cpp' diagnostic.o manifest.o -o "$$dir/bin/parser_bench"; \
+	cd "$$dir/run" && "$$dir/bin/parser_bench" '$(WS_FIXTURE)/app/cap.toml'
+
+profile: profile-core profile-parser
+
+profile-core: prerequisites
+	@set -eu; \
+	dir='$(BOOTSTRAP_ROOT)/profile/core'; mkdir -p "$$dir/modules" "$$dir/bin" "$$dir/run"; \
+	cd "$$dir/modules" && for module in diagnostic digest process; do \
+	  $(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/'$$module.cppm -o $$module.o || exit 1; \
+	done; \
+	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-core/benchmarks/core_bench.cpp' diagnostic.o digest.o process.o -o "$$dir/bin/core_bench"; \
+	cd "$$dir/run" && "$$dir/bin/core_bench" && test -s gmon.out && gprof -b "$$dir/bin/core_bench" gmon.out > "$$dir/gprof-core.txt"; \
+	printf 'profile: core gprof report at %s/gprof-core.txt\n' "$$dir"
+
+profile-parser: bench-parser
+	@set -eu; \
+	dir='$(BOOTSTRAP_ROOT)/bench/parser'; \
+	cd "$$dir/run" && test -s gmon.out && gprof -b "$$dir/bin/parser_bench" gmon.out > "$$dir/gprof-parser.txt"; \
+	printf 'profile: parser gprof report at %s/gprof-parser.txt\n' "$$dir"
+
+coverage install: bootstrap
 	@echo 'NOT IMPLEMENTED: $@ will delegate to the bootstrapped cap binary.' >&2
 	@exit 1
 
