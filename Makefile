@@ -29,7 +29,7 @@ LCOV_SRC = $(BOOTSTRAP_ROOT)/lcov-$(LCOV_VERSION)
 GENHTML = $(LCOV_SRC)/bin/genhtml
 LCOV_PERL_LIB = $(BOOTSTRAP_ROOT)/perl-lib/lib/perl5
 # TSan job scope: process_test excluded (children are uninstrumented).
-CAP_CORE_TSAN_TESTS := diagnostic_test filesystem_test
+CAP_CORE_TSAN_TESTS := diagnostic_test filesystem_test sync_test sync_stress_test
 # Recorded coverage baseline; waiver: projects/cap-core/COVERAGE-WAIVER.md.
 # Raw policy gates (85/75) apply once T05 fault injection makes the excluded
 # paths testable; until then the gate is no-regression vs this baseline.
@@ -53,9 +53,11 @@ CAP_CORE_TESTS := \
   projects/cap-core/tests/filesystem_test.cpp \
   projects/cap-core/tests/process_test.cpp \
   projects/cap-core/tests/digest_test.cpp \
-  projects/cap-core/tests/primitives_test.cpp
+  projects/cap-core/tests/primitives_test.cpp \
+  projects/cap-core/tests/sync_test.cpp \
+  projects/cap-core/tests/sync_stress_test.cpp
 CAP_CORE_TEST_GOLDEN := projects/cap-core/tests/golden/diagnostic_format.txt
-CAP_CORE_MODULES := diagnostic clock stop_token digest logger filesystem process
+CAP_CORE_MODULES := diagnostic clock stop_token digest logger filesystem process sync
 BOOTSTRAP_PROBES_ROOT := $(BOOTSTRAP_ROOT)/bootstrap-probes
 BOOTSTRAP_MODULE_PROBE := projects/cap-bootstrap/tests/module_probe.cppm
 BOOTSTRAP_MODULE_PROBE_TEST := projects/cap-bootstrap/tests/module_probe_test.cpp
@@ -166,6 +168,8 @@ core-test: prerequisites
 	@'$(BOOTSTRAP_ROOT)/bin/cap-core-process_test'
 	@'$(BOOTSTRAP_ROOT)/bin/cap-core-digest_test'
 	@'$(BOOTSTRAP_ROOT)/bin/cap-core-primitives_test'
+	@'$(BOOTSTRAP_ROOT)/bin/cap-core-sync_test'
+	@'$(BOOTSTRAP_ROOT)/bin/cap-core-sync_stress_test'
 
 # Sanitizer jobs on the pinned clang: ASan+UBSan+LeakSanitizer (all suites,
 # separate binaries from TSan), TSan (diagnostic and filesystem suites only).
@@ -184,11 +188,13 @@ sanitize: prerequisites
 	  name=$${src##*/}; name=$${name%.cpp}; \
 	  $(CLANG) -std=c++26 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Iprojects/cap-core/include -Iprojects/cap-core/tests -fprebuilt-module-path='$(BOOTSTRAP_ROOT)/modules/clang-asan' $$src $(addprefix $(BOOTSTRAP_ROOT)/modules/clang-asan/,$(addsuffix .o,$(CAP_CORE_MODULES))) -o "$(BOOTSTRAP_ROOT)/sanitize/asan-$$name" || exit 1; \
 	done
-	@'$(BOOTSTRAP_ROOT)/sanitize/asan-diagnostic_test' '$(CAP_CORE_TEST_GOLDEN)'
-	@'$(BOOTSTRAP_ROOT)/sanitize/asan-filesystem_test'
-	@'$(BOOTSTRAP_ROOT)/sanitize/asan-process_test'
-	@'$(BOOTSTRAP_ROOT)/sanitize/asan-digest_test'
-	@'$(BOOTSTRAP_ROOT)/sanitize/asan-primitives_test'
+	@for name in $(notdir $(patsubst %.cpp,%,$(CAP_CORE_TESTS))); do \
+	  if [ "$$name" = "diagnostic_test" ]; then \
+	    "$(BOOTSTRAP_ROOT)/sanitize/asan-$$name" '$(CAP_CORE_TEST_GOLDEN)'; \
+	  else \
+	    "$(BOOTSTRAP_ROOT)/sanitize/asan-$$name"; \
+	  fi; \
+	done
 	@mkdir -p '$(BOOTSTRAP_ROOT)/modules/clang-tsan'
 	@for module in $(CAP_CORE_MODULES); do \
 	  $(CLANG) -std=c++26 -Wall -Wextra -fsanitize=thread -fno-sanitize-recover=all -fprebuilt-module-path='$(BOOTSTRAP_ROOT)/modules/clang-tsan' --precompile projects/cap-core/$$module.cppm -o '$(BOOTSTRAP_ROOT)/modules/clang-tsan/cap.core.'$$module.pcm || exit 1; \
@@ -198,9 +204,14 @@ sanitize: prerequisites
 	  src=projects/cap-core/tests/$$name.cpp; \
 	  $(CLANG) -std=c++26 -Wall -Wextra -fsanitize=thread -fno-sanitize-recover=all -Iprojects/cap-core/include -Iprojects/cap-core/tests -fprebuilt-module-path='$(BOOTSTRAP_ROOT)/modules/clang-tsan' $$src $(addprefix $(BOOTSTRAP_ROOT)/modules/clang-tsan/,$(addsuffix .o,$(CAP_CORE_MODULES))) -o "$(BOOTSTRAP_ROOT)/sanitize/tsan-$$name" || exit 1; \
 	done
-	@'$(BOOTSTRAP_ROOT)/sanitize/tsan-diagnostic_test' '$(CAP_CORE_TEST_GOLDEN)'
-	@'$(BOOTSTRAP_ROOT)/sanitize/tsan-filesystem_test'
-	@printf '%s\n' 'sanitize: ASan+UBSan+LeakSanitizer (all suites) and TSan (diagnostic_test, filesystem_test) passed.' 'sanitize: TSan digest_test and primitives_test not run; TSan process_test not run (uninstrumented children).' 'sanitize: MSan not run (no fully instrumented dependencies).'
+	@for name in $(CAP_CORE_TSAN_TESTS); do \
+	  if [ "$$name" = "diagnostic_test" ]; then \
+	    "$(BOOTSTRAP_ROOT)/sanitize/tsan-$$name" '$(CAP_CORE_TEST_GOLDEN)'; \
+	  else \
+	    "$(BOOTSTRAP_ROOT)/sanitize/tsan-$$name"; \
+	  fi; \
+	done
+	@printf '%s\n' "sanitize: ASan+UBSan+LeakSanitizer (all $(words $(CAP_CORE_TESTS)) suites) and TSan passed." "sanitize: TSan scope: $(CAP_CORE_TSAN_TESTS); digest_test and primitives_test not run (single-threaded); process_test not run (uninstrumented children)." 'sanitize: MSan not run (no fully instrumented dependencies).'
 
 # Module coverage: g++-16 instrumented build, lcov merge, genhtml report,
 # baseline gate (projects/cap-core/COVERAGE-WAIVER.md).
@@ -293,33 +304,34 @@ ZLIB_SDK ?= $(firstword $(wildcard /usr/lib/libz.so /lib/x86_64-linux-gnu/libz.s
 
 # Order matters: GCC requires each module interface to be compiled after
 # every module it imports (BMI must exist before the importer compiles).
-AMP_TEST_MODULES := \
+CAP_TEST_MODULES := \
   projects/cap-core/diagnostic.cppm projects/cap-core/clock.cppm \
   projects/cap-core/stop_token.cppm projects/cap-core/digest.cppm \
   projects/cap-core/logger.cppm projects/cap-core/filesystem.cppm \
-  projects/cap-core/process.cppm projects/cap-manifest/manifest.cppm \
+  projects/cap-core/process.cppm projects/cap-core/sync.cppm \
+  projects/cap-manifest/manifest.cppm \
   projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
   projects/cap-workspace/dependencies.cppm projects/cap-toolchain/host.cppm \
   projects/cap-build/actions.cppm projects/cap-build/modules.cppm \
   projects/cap-build/native_binary.cppm projects/cap-compdb/src/compdb.cppm \
   projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm \
   projects/cap-cli/standalone.cppm
-AMP_TEST_OBJECTS := $(addprefix $(TEST_MODULES_DIR)/,$(patsubst %.cppm,%.o,$(notdir $(AMP_TEST_MODULES))))
+CAP_TEST_OBJECTS := $(addprefix $(TEST_MODULES_DIR)/,$(patsubst %.cppm,%.o,$(notdir $(CAP_TEST_MODULES))))
 
 # Compile one test translation unit against the shared module cache (the
 # BMI cache is cwd-relative, exactly like core-test) and link it.
 define cap_test_build
-cd '$(TEST_MODULES_DIR)' && $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' '$(CURDIR)/$(1)' $(AMP_TEST_OBJECTS) '$(BOOST_JSON_LIB)' -o '$(TEST_BIN)/$(2)'
+cd '$(TEST_MODULES_DIR)' && $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' '$(CURDIR)/$(1)' $(CAP_TEST_OBJECTS) '$(BOOST_JSON_LIB)' -o '$(TEST_BIN)/$(2)'
 endef
 
 test-modules: prerequisites
 	@test -f '$(BOOST_STAMP)' && test -f '$(BOOST_JSON_LIB)' || { echo 'ERROR: verified pinned Boost install missing; run make boost-build with the verified BOOST_VERSION/BOOST_COMMIT pin first' >&2; exit 1; }
 	@mkdir -p '$(TEST_MODULES_DIR)' '$(TEST_BIN)' '$(TEST_DIR)/scratch'
-	@cd '$(TEST_MODULES_DIR)' && for src in $(AMP_TEST_MODULES); do \
+	@cd '$(TEST_MODULES_DIR)' && for src in $(CAP_TEST_MODULES); do \
 	  obj=$${src##*/}; obj=$${obj%.cppm}.o; \
 	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/'$$src -o "$$obj" || exit 1; \
 	done
-	@echo 'test-modules: built $(words $(AMP_TEST_MODULES)) module interfaces in $(TEST_MODULES_DIR)'
+	@echo 'test-modules: built $(words $(CAP_TEST_MODULES)) module interfaces in $(TEST_MODULES_DIR)'
 
 test-core: core-test
 
