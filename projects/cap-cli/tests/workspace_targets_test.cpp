@@ -75,4 +75,14 @@ int main(int argc, char **argv) {
   auto bad_edge = diamond;
   bad_edge.edges[3] = {4};
   assert(!cli::plan_workspace_targets(one_bin, bad_edge));
+
+  // G5 coverage lift: the two validation error paths the cases above did
+  // not reach — a member-shape mismatch (binary_edges sized differently
+  // from edges) and an out-of-range binary dependency index.
+  auto shape_mismatch = diamond;
+  shape_mismatch.binary_edges.pop_back();  // now 3 != edges.size() 4
+  assert(!cli::plan_workspace_targets(one_bin, shape_mismatch));
+  auto bad_bin_dep = diamond;
+  bad_bin_dep.binary_edges[3][0] = {4};  // member 3 bin 0 -> member 4 (>= count)
+  assert(!cli::plan_workspace_targets(one_bin, bad_bin_dep));
 }
