@@ -147,5 +147,16 @@ int main() {
                  cap::build::ScheduleLimits{8, 1ULL << 30, 8, 4, 4},
                  std::chrono::milliseconds(1));
   }
+  // Scenario 4: the v1.4 mandatory 10k-node scale check (QUALITY.md
+  // "v1.4 additional mandatory verification"): admission overhead must
+  // stay bounded at graph sizes far beyond a real workspace.
+  {
+    std::vector<cap::build::PlanNode> nodes;
+    for (std::size_t i = 0; i < 10000; ++i)
+      nodes.push_back(make_node(i));
+    run_scenario("scale-10000x1ms-cpu8", nodes,
+                 cap::build::ScheduleLimits{8, 1ULL << 30, 8, 4, 4},
+                 std::chrono::milliseconds(1));
+  }
   return 0;
 }
