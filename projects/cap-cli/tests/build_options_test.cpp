@@ -75,6 +75,59 @@ int main(int argc, char **argv) {
          *stored->build_root == "relative" && *stored->package == "p" &&
          *stored->bin == "b");
 
+  // --- Dependency tool paths and per-flag value edges. --git/--curl are
+  // --- tool paths (absolute required, like --cc/--cxx/--ar);
+  // --- --registry-index is a plain path (relative allowed). These and
+  // --- the repeated/missing-value edges of every value flag were the
+  // --- module's uncovered branch cluster (CONTRACTS.md G5 lift). ---
+  {
+    auto dep = base;
+    dep.insert(dep.end(),
+               {"--git", "/git", "--curl", "/curl", "--registry-index",
+                "rel-index.json"});
+    auto dep_opts = parse(dep);
+    assert(dep_opts && *dep_opts->git == "/git" &&
+           *dep_opts->curl == "/curl" &&
+           *dep_opts->registry_index == "rel-index.json");
+    // git/curl reject a relative tool path.
+    auto git_rel = base;
+    git_rel.insert(git_rel.end(), {"--git", "relative-git"});
+    assert(!parse(git_rel));
+    auto curl_rel = base;
+    curl_rel.insert(curl_rel.end(), {"--curl", "relative-curl"});
+    assert(!parse(curl_rel));
+    // registry-index accepts a relative path (not a tool).
+    auto idx_rel = base;
+    idx_rel.insert(idx_rel.end(), {"--registry-index", "rel.json"});
+    assert(parse(idx_rel));
+    // Repeated flags across the whole value/tool surface.
+    for (auto extra : {std::vector<std::string_view>{"--git", "/g", "--git", "/g2"},
+                       {"--curl", "/c", "--curl", "/c2"},
+                       {"--registry-index", "/i", "--registry-index", "/i2"},
+                       {"--manifest-path", "/m", "--manifest-path", "/m2"},
+                       {"--build-root", "/b", "--build-root", "/b2"},
+                       {"--bin", "x", "--bin", "y"},
+                       {"--cc", "/x"},
+                       {"--cxx", "/x"},
+                       {"--ar", "/x"}}) {
+      auto args2 = base;
+      args2.insert(args2.end(), extra.begin(), extra.end());
+      assert(!parse(args2));
+    }
+    // Missing or invalid value for every value-bearing flag.
+    for (auto flag : {"--git",         "--curl",      "--registry-index",
+                      "--manifest-path", "--build-root", "--package", "--bin"}) {
+      assert(!parse({flag}));        // no value at all
+      assert(!parse({flag, ""}));    // empty value
+      assert(!parse({flag, "--cc"}));  // value looks like a flag
+      assert(!parse({flag, "--cxx"}));
+    }
+    // Each required tool in turn may be omitted.
+    assert(!parse({"--cc", "/cc", "--cxx", "/cxx"}));  // no ar
+    assert(!parse({"--cxx", "/cxx", "--ar", "/ar"}));  // no cc
+    assert(!parse({"--cc", "/cc", "--ar", "/ar"}));    // no cxx
+  }
+
   core::LocalFileSystem io;
   auto shipped = workspace::load_workspace(argv[1], io);
   assert(shipped && shipped->members.size() == 2);
