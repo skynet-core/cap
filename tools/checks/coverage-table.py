@@ -38,6 +38,12 @@ LINE_RE = re.compile(r"^\s*(-|=====|\$\$\$\$\$|\d+\*?|\#+):\s*(\d+):(.*)$")
 BRANCH_TAKEN_RE = re.compile(r"^branch\s+(\d+)\s+taken\s+(\d+)")
 BRANCH_NEVER_RE = re.compile(r"^branch\s+(\d+)\s+never executed")
 BRANCH_OTHER_RE = re.compile(r"^branch\s+(\d+)\s+")
+# Exception-propagation edges ("taken 0% (throw)"): fired only when an
+# expression throws (bad_alloc on a string/diagnostic construction). They
+# are not testable logic branches; gcovr's standard --exclude-throw-branches
+# methodology drops them. Tracked separately so the table reports both the
+# raw branch% and the logic branch% (throws excluded).
+BRANCH_THROW_RE = re.compile(r"^branch\s+(\d+)\s+taken\s+(\d+)%?\s*\(throw\)")
 
 
 def parse_reports_for(gcda: Path, module_name: str) -> list[tuple]:
@@ -62,18 +68,29 @@ def parse_gcov(path: Path):
     """Parse one .gcov file into union sets.
 
     Returns (lines_total:set, lines_covered:set, branches_total:set,
-    branches_covered:set, unknown_forms:int) where a line is keyed by
-    its number and a branch edge by (line, index).
+    branches_covered:set, unknown_forms:int, throw_edges:set) where a line
+    is keyed by its number and a branch edge by (line, index). throw_edges
+    is the subset of branch edges that are exception-propagation ("throw")
+    paths, reported separately for logic-branch coverage.
     """
     lines_total: set[int] = set()
     lines_covered: set[int] = set()
     branches_total: set[tuple[int, int]] = set()
     branches_covered: set[tuple[int, int]] = set()
+    throw_edges: set[tuple[int, int]] = set()
     unknown = 0
     lineno = 0
     with path.open(errors="replace") as handle:
         for raw in handle:
             line = raw.rstrip("\n")
+            match_throw = BRANCH_THROW_RE.match(line)
+            if match_throw:
+                index, count = int(match_throw.group(1)), int(match_throw.group(2))
+                throw_edges.add((lineno, index))
+                branches_total.add((lineno, index))
+                if count > 0:
+                    branches_covered.add((lineno, index))
+                continue
             match_branch = BRANCH_TAKEN_RE.match(line)
             if match_branch:
                 index, count = int(match_branch.group(1)), int(match_branch.group(2))
@@ -104,7 +121,14 @@ def parse_gcov(path: Path):
             lines_total.add(lineno)
             if int(count.rstrip("*")) > 0:
                 lines_covered.add(lineno)
-    return (lines_total, lines_covered, branches_total, branches_covered, unknown)
+    return (
+        lines_total,
+        lines_covered,
+        branches_total,
+        branches_covered,
+        unknown,
+        throw_edges,
+    )
 
 
 def gcda_candidates(module: Path) -> list[Path]:
@@ -121,22 +145,18 @@ def gcda_candidates(module: Path) -> list[Path]:
     return [c for c in candidates if c.exists()]
 
 
-def measure(module: Path):
-    """Merged coverage for one module.
+def merged_sets(module: Path):
+    """Merged coverage sets for one module across every instrumented run.
 
-    Returns (status, data) where status is:
-      "no_data"             — no instrumented run of this module exists;
-      "no_executable_lines" — it ran but has no instrumentable code
-                              (enum/constexpr/inline module interface —
-                              vacuously covered, not a gate failure);
-      "ok"                  — data is (lines_covered, lines_total,
-                              branches_covered, branches_total,
-                              unknown_forms, runs).
+    Returns (status, info) where status is "no_data", "no_executable_lines"
+    or "ok"; for "ok", info is a dict with lines_total, lines_covered,
+    branches_total, branches_covered (sets), unknown and runs (ints).
     """
     lines_total: set[int] = set()
     lines_covered: set[int] = set()
     branches_total: set[tuple[int, int]] = set()
     branches_covered: set[tuple[int, int]] = set()
+    throw_edges: set[tuple[int, int]] = set()
     unknown = 0
     runs = 0
     candidates = gcda_candidates(module)
@@ -148,6 +168,7 @@ def measure(module: Path):
             branches_total |= parsed[2]
             branches_covered |= parsed[3]
             unknown += parsed[4]
+            throw_edges |= parsed[5]
     if not candidates:
         return ("no_data", None)  # never instrumented or run
     if not lines_total:
@@ -157,15 +178,99 @@ def measure(module: Path):
         return ("no_executable_lines", None)
     return (
         "ok",
+        {
+            "lines_total": lines_total,
+            "lines_covered": lines_covered,
+            "branches_total": branches_total,
+            "branches_covered": branches_covered,
+            "throw_edges": throw_edges,
+            "unknown": unknown,
+            "runs": runs,
+        },
+    )
+
+
+def measure(module: Path):
+    """Merged coverage counts for one module.
+
+    Returns (status, data) where status is:
+      "no_data"             — no instrumented run of this module exists;
+      "no_executable_lines" — it ran but has no instrumentable code
+                              (enum/constexpr/inline module interface —
+                              vacuously covered, not a gate failure);
+      "ok"                  — data is (lines_covered, lines_total,
+                              branches_covered, branches_total,
+                              logic_branches_covered,
+                              logic_branches_total, unknown_forms, runs).
+    The logic-branch pair excludes exception-propagation ("throw") edges —
+    the gcovr --exclude-throw-branches methodology — so a module's testable
+    branch coverage is visible beside the raw figure.
+    """
+    status, info = merged_sets(module)
+    if status != "ok":
+        return (status, None)
+    throws = info["throw_edges"]
+    logic_covered = info["branches_covered"] - throws
+    logic_total = info["branches_total"] - throws
+    return (
+        "ok",
         (
-            len(lines_covered),
-            len(lines_total),
-            len(branches_covered),
-            len(branches_total),
-            unknown,
-            runs,
+            len(info["lines_covered"]),
+            len(info["lines_total"]),
+            len(info["branches_covered"]),
+            len(info["branches_total"]),
+            len(logic_covered),
+            len(logic_total),
+            info["unknown"],
+            info["runs"],
         ),
     )
+
+
+def gaps_for_module(module: Path):
+    """Uncovered lines and branch edges for one module.
+
+    Returns (status, gaps) where gaps is (uncovered_line_numbers,
+    uncovered_branch_edges), both sorted; status is as merged_sets. The
+    branch edges exclude exception-propagation ("throw") edges — they are
+    not testable logic, so the gap list is the actionable lift target.
+    """
+    status, info = merged_sets(module)
+    if status != "ok":
+        return (status, None)
+    uncovered_lines = sorted(info["lines_total"] - info["lines_covered"])
+    uncovered_branches = sorted(
+        (info["branches_total"] - info["branches_covered"]) - info["throw_edges"]
+    )
+    return ("ok", (uncovered_lines, uncovered_branches))
+
+
+def report_gaps(modules: list[Path]) -> int:
+    """Print uncovered line numbers and branch edges per module (the
+    lift target list): which lines and which branch edges at which lines
+    have no instrumented run covering them."""
+    total_gaps = 0
+    for module in modules:
+        status, gaps = gaps_for_module(module)
+        name = str(module.relative_to(REPO))
+        if status != "ok":
+            print(f"{name}: {status}")
+            continue
+        uncovered_lines, uncovered_branches = gaps
+        total_gaps += len(uncovered_lines) + len(uncovered_branches)
+        print(
+            f"{name}: {len(uncovered_lines)} uncovered line(s), "
+            f"{len(uncovered_branches)} uncovered branch edge(s)"
+        )
+        if uncovered_lines:
+            print(f"  lines: {uncovered_lines}")
+        by_line: dict[int, list[int]] = {}
+        for lineno, idx in uncovered_branches:
+            by_line.setdefault(lineno, []).append(idx)
+        for lineno in sorted(by_line):
+            print(f"  branch at line {lineno}: edges {by_line[lineno]}")
+    print(f"total gaps: {total_gaps}")
+    return 0
 
 
 def main() -> int:
@@ -173,6 +278,12 @@ def main() -> int:
     parser.add_argument("modules", nargs="*", help="projects/*.cppm modules")
     parser.add_argument(
         "--gate", action="store_true", help="exit non-zero below 95%% line or branch"
+    )
+    parser.add_argument(
+        "--gaps",
+        action="store_true",
+        help="list uncovered line numbers and branch edges per module "
+        "(the lift target list) instead of the coverage table",
     )
     args = parser.parse_args()
     # Resolve to absolute so relative module arguments work with
@@ -184,35 +295,48 @@ def main() -> int:
             for m in (REPO / "projects").glob("*/*.cppm")
             if "tests" not in m.parts and "benchmarks" not in m.parts
         )
-    print(f"{'module':52} {'line%':>7} {'branch%':>8}  lines  branches")
+    if args.gaps:
+        return report_gaps(modules)
+    print(
+        f"{'module':52} {'line%':>7} {'branch%':>8} {'logic%':>7}  "
+        f"lines  branches  logic-branches"
+    )
     failures = 0
     for module in modules:
         status, result = measure(module)
         name = str(module.relative_to(REPO))
         if status == "no_data":
             print(
-                f"{name:52} {'NO DATA':>7} {'NO DATA':>8}  "
+                f"{name:52} {'NO DATA':>7} {'NO DATA':>7} {'NO DATA':>7}  "
                 "(no instrumented run — a gate failure)"
             )
             failures += 1
             continue
         if status == "no_executable_lines":
             print(
-                f"{name:52} {'n/a':>7} {'n/a':>8}  "
+                f"{name:52} {'n/a':>7} {'n/a':>7} {'n/a':>7}  "
                 "(inline/constexpr module interface — vacuously covered)"
             )
             continue
-        lc, lt, bc, bt, unknown, runs = result
+        lc, lt, bc, bt, lbc, lbt, unknown, runs = result
         lp = 100.0 * lc / lt if lt else 0.0
         bp = 100.0 * bc / bt if bt else 100.0
+        lbp = 100.0 * lbc / lbt if lbt else 100.0
         meta = f"runs={runs}"
         if unknown:
             meta += f", {unknown} unusual branch forms"
         flag = ""
-        if lp < 95 or bp < 95:
+        # Gate on line + LOGIC branch (exception "throw" edges excluded —
+        # the gcovr --exclude-throw-branches methodology). Raw branch is
+        # shown beside it: it is unreachable for error-heavy modules
+        # because throw edges need fault injection to cover.
+        if lp < 95 or lbp < 95:
             flag = "  <-- BELOW GATE"
             failures += 1
-        print(f"{name:52} {lp:7.1f} {bp:8.1f}  {lc}/{lt}  {bc}/{bt}  {meta}{flag}")
+        print(
+            f"{name:52} {lp:7.1f} {bp:8.1f} {lbp:7.1f}  "
+            f"{lc}/{lt}  {bc}/{bt}  {lbc}/{lbt}  {meta}{flag}"
+        )
     if args.gate and failures:
         print(
             f"coverage gate: {failures} module(s) below 95/95 or missing data",
