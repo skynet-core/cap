@@ -303,6 +303,28 @@ ProbeTask probe_fetch_all(std::span<const FetchRequest> requests,
   probe.done.store(true, std::memory_order_release);
 }
 
+/// Coroutine probe: co_awaits one fetch_cached operation and records the
+/// outcome in \p probe — the CAS-aware driver's suspend/resume machinery
+/// proven through a coroutine (the drive_all tests poll without a frame
+/// and never park the fetch_cached driver). The borrowed references must
+/// outlive the operation (the same ownership rule as probe_fetch_all).
+/// @param[in] store_root CAS root (borrowed; stable for the operation).
+/// @param[in] requests Requests (borrowed list alive until completion).
+/// @param[in] dispatch Per-kind fetchers (alive until completion).
+/// @param[in] fs Filesystem adapter (alive until completion).
+/// @param[in] stop Cancellation token (alive until completion).
+/// @param[in,out] probe State observed by the main thread.
+ProbeTask probe_fetch_cached(const std::string &store_root,
+                             std::span<const FetchRequest> requests,
+                             const FetchDispatch &dispatch,
+                             const cap::core::IFileSystem &fs,
+                             const StopToken &stop, ParkProbe &probe) {
+  probe.result =
+      co_await cap::sources::fetch_cached(store_root, requests, dispatch,
+                                          fs, stop);
+  probe.done.store(true, std::memory_order_release);
+}
+
 } // namespace
 
 int main() {
@@ -616,6 +638,42 @@ int main() {
           staging_left = true;
       }
       assert(!staging_left);
+    }
+
+    // Park path for fetch_cached: a coroutine-driven co_await of
+    // fetch_cached over a suspending registry miss — the CAS-aware
+    // driver's suspend/resume machinery (the drive_all tests above poll
+    // without a frame and never park the driver). The blob is removed
+    // first so the probe misses; it re-stores the blob, leaving the
+    // state the hit test below expects.
+    {
+      fs::remove(store_root + "/sha256-" + artifact_digest.hex());
+      ParkProbe probe;
+      std::vector<FetchRequest> requests;
+      requests.push_back(registry_req());
+      auto task = probe_fetch_cached(store_root, requests, dispatch,
+                                     filesystem, stop, probe);
+      task.handle.resume(); // runs to the fetch_cached park
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(120);
+      while (!probe.done.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() > deadline) {
+          std::fprintf(stderr, "fetch_cached park probe timed out\n");
+          std::abort();
+        }
+        std::this_thread::yield();
+      }
+      assert(probe.result.has_value());
+      const cap::core::Result<std::vector<FetchOutcome>> &outcome =
+          *probe.result;
+      if (!outcome) {
+        std::fprintf(stderr, "fetch_cached park probe failed: %s\n",
+                     outcome.error().message.c_str());
+        std::abort();
+      }
+      assert(outcome->size() == 1);
+      assert(*(*outcome)[0].result.artifact_digest == artifact_digest);
+      keep_alive.emplace_back(std::move(task));
     }
 
     // Path pin passes through uncached.
