@@ -38,8 +38,14 @@ CAP_CORE_TSAN_TESTS := diagnostic_test filesystem_test sync_test sync_stress_tes
 CAP_COV_BASELINE_LINE := 83
 CAP_COV_BASELINE_BRANCH := 52
 GIT ?= git
-BOOST_VERSION ?=
-BOOST_COMMIT ?=
+# Boost pin: verified defaults (Boost 1.92.0 @ afdfa325...) per owner direction
+# 2026-12-09, so `make cap`/`bootstrap-dev`/`check` need no Boost arguments on
+# this verified configuration. `?=` keeps command-line (BOOST_VERSION=...
+# BOOST_COMMIT=...) and environment overrides winning. This relaxes the v1.4
+# "must be explicitly provided" rule to "verified default, overridable"; the
+# value is a specific verified release, never `latest`.
+BOOST_VERSION ?= 1.92.0
+BOOST_COMMIT ?= afdfa32505af73e3d208144b3f623f0096cb62b6
 BOOST_REPO ?= https://github.com/boostorg/boost.git
 BOOST_COMPONENTS ?= filesystem program_options json
 BOOST_JOBS ?= 4
