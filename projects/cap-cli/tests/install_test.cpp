@@ -197,6 +197,84 @@ int main(int argc, char **argv) {
   assert(!unknown &&
          unknown.error().code == cap::core::ErrorCode::invalid_input);
 
+  // 7. G5 coverage lift: the install-specific flag-validation edges, the
+  //    --help pass-through, the no-root resolution failure, duplicate
+  //    install names across members, and a failing bin-directory creation.
+  {
+    auto repeated_standalone = call({"--standalone", "--standalone"});
+    assert(!repeated_standalone &&
+           repeated_standalone.error().message.find(
+               "repeated flag: --standalone") != std::string::npos);
+
+    auto repeated_root =
+        call({"--root", root.string(), "--root", root.string()});
+    assert(!repeated_root &&
+           repeated_root.error().message.find("repeated flag: --root") !=
+               std::string::npos);
+
+    auto empty_root = call({"--root", ""});
+    assert(!empty_root &&
+           empty_root.error().message.find("missing or invalid value: --root") !=
+               std::string::npos);
+
+    // --root with no value at all (direct call; the `call` helper always
+    // appends tool arguments, which would be consumed as the value).
+    const std::vector<std::string_view> bare_root{"--root"};
+    auto bare = cap::cli::run_install_command(bare_root);
+    assert(!bare &&
+           bare.error().message.find("missing or invalid value: --root") !=
+               std::string::npos);
+
+    // --help passes through to the build's help text; nothing installs.
+    const std::vector<std::string_view> help_only{"--help"};
+    auto help = cap::cli::run_install_command(help_only);
+    assert(help && help->lines.size() == 1 &&
+           help->lines[0].find("--cc") != std::string::npos);
+
+    // No install root: no --root, no CAP_INSTALL_ROOT, no HOME.
+    unsetenv("CAP_INSTALL_ROOT");
+    unsetenv("HOME");
+    auto no_root = call({"--standalone"});
+    assert(!no_root &&
+           no_root.error().message.find("no install root") !=
+               std::string::npos);
+
+    // Duplicate install names across members fail closed before staging.
+    const fs::path dup_ws = root / "dup-ws";
+    for (const char *member : {"a", "b"}) {
+      fs::create_directories(dup_ws / member);
+      write(dup_ws / member / "cap.toml",
+            std::string("manifest-version = 1\n\n[package]\nname = \"pkg-") +
+                member + "\"\nversion = \"0.1.0\"\n\n"
+                "[[bin]]\nname = \"dup\"\nentry = \"main.cpp\"\n"
+                "sources = [\"main.cpp\"]\n");
+      write(dup_ws / member / "main.cpp", "int main() { return 0; }\n");
+    }
+    write(dup_ws / "cap.toml",
+          "manifest-version = 1\n\n[workspace]\nmembers = [\"a\", \"b\"]\n"
+          "resolver = \"1\"\n");
+    const std::vector<std::string> dup_args{
+        "--standalone", "--workspace", "--root", (root / "dup-install").string(),
+        "--cc",         cc,                    "--cxx",
+        cxx,             "--ar",                ar,
+        "--manifest-path", (dup_ws / "cap.toml").string(),
+        "--build-root",    (root / "dup-build").string()};
+    std::vector<std::string_view> dup_views(dup_args.begin(), dup_args.end());
+    fs::create_directories(root / "dup-build");  // build roots must pre-exist
+    auto dup = cap::cli::run_install_command(dup_views);
+    assert(!dup &&
+           dup.error().message.find("duplicate install name") !=
+               std::string::npos);
+
+    // A failing bin-directory creation fails closed (root under a file).
+    const fs::path blocker = root / "blocker";
+    write(blocker, "not a directory\n");
+    auto bad_bin_dir = call({"--root", (blocker / "sub").string()});
+    assert(!bad_bin_dir &&
+           bad_bin_dir.error().message.find(
+               "cannot create install bin directory") != std::string::npos);
+  }
+
   fs::remove_all(root);
   std::printf("cap-cli: install command checks passed\n");
   return 0;
