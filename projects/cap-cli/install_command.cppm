@@ -34,6 +34,11 @@ struct InstallCommandOutput {
   /// std::vector<std::string> — One report line per installed binary
   /// ("installed: <dest>") or the no-binaries note.
   std::vector<std::string> lines;
+  /// std::vector<std::string> — The built artifact path per installed
+  /// binary, parallel to the `installed:` lines (CONTRACTS.md install
+  /// slice amendment 2026-12-09); empty for the help/no-binaries
+  /// reports.
+  std::vector<std::string> sources;
 };
 
 /// Runs the install command.
@@ -168,6 +173,7 @@ core::Result<InstallCommandOutput> run_install_command(
     std::string name;
     std::string staged_path;
     std::string dest;
+    std::string source;
   };
   std::vector<Staged> staged;
   core::LocalFileSystem filesystem;
@@ -204,7 +210,8 @@ core::Result<InstallCommandOutput> run_install_command(
           install_invalid("staged bytes differ from the built artifact: " +
                           binary->path));
     staged.push_back(
-        Staged{binary->name, staged_path, bin_dir + "/" + binary->name});
+        Staged{binary->name, staged_path, bin_dir + "/" + binary->name,
+               binary->path});
   }
 
   // 7. All validations passed: move into place (same filesystem: atomic).
@@ -214,6 +221,7 @@ core::Result<InstallCommandOutput> run_install_command(
       return cleanup_and_fail(
           install_invalid("cannot install " + item.name + ": " + ec.message()));
     output.lines.push_back("installed: " + item.dest);
+    output.sources.push_back(item.source);
   }
   std::error_code remove_ec;
   fs::remove_all(staging, remove_ec);

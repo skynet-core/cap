@@ -131,8 +131,10 @@ int main(int argc, char **argv) {
   assert(fs::is_regular_file(installed));
   assert((fs::status(installed).permissions() &
           fs::perms::owner_exec) == fs::perms::owner_exec);
-  // Byte-identical to the built artifact (Fixture 5 observable).
-  assert(read(installed) == read(baseline->built[0].path));
+  // Byte-identical to the same build's artifact (Fixture 5 observable;
+  // the amendment's sources field — robust under instrumented builds).
+  assert(result->sources.size() == 1);
+  assert(read(installed) == read(result->sources[0]));
   // The installed executable runs.
   cap::core::LocalProcessRunner runner;
   cap::core::ProcessSpec spec;

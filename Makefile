@@ -60,7 +60,16 @@ BOOTSTRAP_PROBES_ROOT := $(BOOTSTRAP_ROOT)/bootstrap-probes
 BOOTSTRAP_MODULE_PROBE := projects/cap-bootstrap/tests/module_probe.cppm
 BOOTSTRAP_MODULE_PROBE_TEST := projects/cap-bootstrap/tests/module_probe_test.cpp
 
-.PHONY: help prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
+# Compiler capability probe: C++26 reflection (RELEASE-CHECKLIST.md).
+# Records that the pinned toolchain compiles and runs the probe; no cap
+# source depends on reflection yet (cap-meta deferred).
+reflection-probe: prerequisites
+	@mkdir -p '$(BOOTSTRAP_ROOT)/probes'
+	@$(CXX) -std=c++26 -freflection -Wall -Wextra -Werror '$(CURDIR)/projects/cap-meta/tests/reflection_probe.cpp' -o '$(BOOTSTRAP_ROOT)/probes/reflection-probe'
+	@'$(BOOTSTRAP_ROOT)/probes/reflection-probe'
+	@printf 'reflection-probe: pinned compiler supports C++26 reflection (^^T syntax, -freflection)\n'
+
+.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
 help:
 	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:

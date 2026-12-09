@@ -275,6 +275,13 @@ flags are invalid_input.
   recorded gap).
 - Output: one `installed: <dest>` line per binary, in selection order;
   exit zero.
+- Amendment (2026-12-09, coverage-harness finding): `InstallCommandOutput`
+  also carries `sources` — the built artifact path per installed binary
+  (parallel to the `installed:` lines; empty for the help and
+  no-binaries reports). Byte-identity is verified against the same
+  build's artifact, which is also the robust comparison under
+  instrumented builds (coverage instrumentation embeds the output path
+  in the binary, so cross-build artifacts are not byte-equal there).
 - Supporting change: StandaloneOutput gains an additive `built` vector
   {name, path, library} in selection order (the existing `artifacts`
   path vector is unchanged); ExecutionPlan carries it to the output.
