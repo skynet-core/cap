@@ -34,8 +34,7 @@ REPO = Path(__file__).resolve().parent.parent.parent
 TEST_MODULES = REPO / ".bootstrap/test/modules"
 GCC_NORMAL = REPO / ".bootstrap/modules/gcc-normal"
 
-LINE_RE = re.compile(
-    r"^\s*(-|=====|\$\$\$\$\$|\d+\*?|\#+):\s*(\d+):(.*)$")
+LINE_RE = re.compile(r"^\s*(-|=====|\$\$\$\$\$|\d+\*?|\#+):\s*(\d+):(.*)$")
 BRANCH_TAKEN_RE = re.compile(r"^branch\s+(\d+)\s+taken\s+(\d+)")
 BRANCH_NEVER_RE = re.compile(r"^branch\s+(\d+)\s+never executed")
 BRANCH_OTHER_RE = re.compile(r"^branch\s+(\d+)\s+")
@@ -47,8 +46,9 @@ def parse_reports_for(gcda: Path, module_name: str) -> list[tuple]:
     tuples for the module's <module_name>.gcov (possibly empty)."""
     parsed = []
     with tempfile.TemporaryDirectory(prefix="cov-table-") as tmp:
-        subprocess.run(["gcov", "-b", str(gcda)], cwd=tmp,
-                       check=False, capture_output=True)
+        subprocess.run(
+            ["gcov", "-b", str(gcda)], cwd=tmp, check=False, capture_output=True
+        )
         # gcov names the report <source>.gcov; Path.stem keeps the
         # ".cppm", so compare against the module's file name.
         for gcov in sorted(Path(tmp).glob("*.gcov")):
@@ -76,8 +76,7 @@ def parse_gcov(path: Path):
             line = raw.rstrip("\n")
             match_branch = BRANCH_TAKEN_RE.match(line)
             if match_branch:
-                index, count = int(match_branch.group(1)), \
-                    int(match_branch.group(2))
+                index, count = int(match_branch.group(1)), int(match_branch.group(2))
                 branches_total.add((lineno, index))
                 if count > 0:
                     branches_covered.add((lineno, index))
@@ -105,8 +104,7 @@ def parse_gcov(path: Path):
             lines_total.add(lineno)
             if int(count.rstrip("*")) > 0:
                 lines_covered.add(lineno)
-    return (lines_total, lines_covered, branches_total, branches_covered,
-            unknown)
+    return (lines_total, lines_covered, branches_total, branches_covered, unknown)
 
 
 def gcda_candidates(module: Path) -> list[Path]:
@@ -114,8 +112,9 @@ def gcda_candidates(module: Path) -> list[Path]:
     rel = module.relative_to(REPO)  # projects/<name>/<file>.cppm
     # The Makefile flattens as sed 's|^projects/||; s|/|__|g': strip the
     # projects/ prefix, then join the remainder with "__".
-    flat = TEST_MODULES / (str(rel.with_suffix("")).removeprefix("projects/")
-                           .replace("/", "__") + ".gcda")
+    flat = TEST_MODULES / (
+        str(rel.with_suffix("")).removeprefix("projects/").replace("/", "__") + ".gcda"
+    )
     candidates = [flat]
     if rel.parts[0] == "cap-core":
         candidates.append(GCC_NORMAL / (rel.stem + ".gcda"))
@@ -156,49 +155,69 @@ def measure(module: Path):
         # lines — an enum/constexpr/inline module interface. gcov emits
         # no source report for it; vacuously covered, not a failure.
         return ("no_executable_lines", None)
-    return ("ok", (len(lines_covered), len(lines_total),
-                   len(branches_covered), len(branches_total), unknown,
-                   runs))
+    return (
+        "ok",
+        (
+            len(lines_covered),
+            len(lines_total),
+            len(branches_covered),
+            len(branches_total),
+            unknown,
+            runs,
+        ),
+    )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("modules", nargs="*", help="projects/*.cppm modules")
-    parser.add_argument("--gate", action="store_true",
-                        help="exit non-zero below 95%% line or branch")
+    parser.add_argument(
+        "--gate", action="store_true", help="exit non-zero below 95%% line or branch"
+    )
     args = parser.parse_args()
-    modules = [Path(m) for m in args.modules]
+    # Resolve to absolute so relative module arguments work with
+    # module.relative_to(REPO) below.
+    modules = [Path(m).resolve() for m in args.modules]
     if not modules:
         modules = sorted(
-            m for m in (REPO / "projects").glob("*/*.cppm")
-            if "tests" not in m.parts and "benchmarks" not in m.parts)
+            m
+            for m in (REPO / "projects").glob("*/*.cppm")
+            if "tests" not in m.parts and "benchmarks" not in m.parts
+        )
     print(f"{'module':52} {'line%':>7} {'branch%':>8}  lines  branches")
     failures = 0
     for module in modules:
         status, result = measure(module)
         name = str(module.relative_to(REPO))
         if status == "no_data":
-            print(f"{name:52} {'NO DATA':>7} {'NO DATA':>8}  "
-                  "(no instrumented run — a gate failure)")
+            print(
+                f"{name:52} {'NO DATA':>7} {'NO DATA':>8}  "
+                "(no instrumented run — a gate failure)"
+            )
             failures += 1
             continue
         if status == "no_executable_lines":
-            print(f"{name:52} {'n/a':>7} {'n/a':>8}  "
-                  "(inline/constexpr module interface — vacuously covered)")
+            print(
+                f"{name:52} {'n/a':>7} {'n/a':>8}  "
+                "(inline/constexpr module interface — vacuously covered)"
+            )
             continue
         lc, lt, bc, bt, unknown, runs = result
         lp = 100.0 * lc / lt if lt else 0.0
         bp = 100.0 * bc / bt if bt else 100.0
+        meta = f"runs={runs}"
+        if unknown:
+            meta += f", {unknown} unusual branch forms"
         flag = ""
         if lp < 95 or bp < 95:
             flag = "  <-- BELOW GATE"
             failures += 1
-        if unknown:
-            flag += f"  ({unknown} unusual branch forms)"
-        print(f"{name:52} {lp:7.1f} {bp:8.1f}  {lc}/{lt}  {bc}/{bt}{flag}")
+        print(f"{name:52} {lp:7.1f} {bp:8.1f}  {lc}/{lt}  {bc}/{bt}  {meta}{flag}")
     if args.gate and failures:
-        print(f"coverage gate: {failures} module(s) below 95/95 or missing "
-              "data", file=sys.stderr)
+        print(
+            f"coverage gate: {failures} module(s) below 95/95 or missing data",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
