@@ -548,6 +548,9 @@ test-cli: test-modules
 	$(call cap_test_build,projects/cap-cli/tests/install_test.cpp,install_test); \
 	'$(TEST_BIN)/install_test' '$(CC)' '$(CXX)' '$(AR_TOOL)'; \
 	printf 'PASS cap-cli: install_test\n'; \
+	$(call cap_test_build,projects/cap-cli/tests/test_command_test.cpp,test_command_test); \
+	'$(TEST_BIN)/test_command_test' '$(CXX)'; \
+	printf 'PASS cap-cli: test_command_test\n'; \
 	$(call cap_test_build,projects/cap-cli/tests/workspace_targets_test.cpp,workspace_targets_test); \
 	'$(TEST_BIN)/workspace_targets_test' '$(WS_FIXTURE)'; \
 	printf 'PASS cap-cli: workspace_targets_test\n'
