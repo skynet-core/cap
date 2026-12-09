@@ -21,6 +21,14 @@ about them once per project via `.cap/config.local.toml` (section 3). Add
 **git** and **curl** only when you use Git or registry dependencies. Managed
 bundled toolchains are planned (ADR-0028); today the host toolchain is used.
 
+**Compiler requirement:** cap's C++ build pipeline needs a **GCC 16-class**
+compiler — `-fmodules` plus P1689R5 dependency scanning (`-fdeps-format`),
+verified with GCC 16.2.1. Clang is not a valid project compiler (it does not
+know the `-fdeps-*` flags; cap's clang usage is sanitizer jobs only). Distributions
+without GCC 16 (Debian 13's default is GCC 14) can install and run cap but
+cannot build projects until a managed toolchain provisions the compiler
+(ADR-0028); qualification evidence: `RELEASE-EVIDENCE-linux-pm.md` item 18.
+
 ## 1. Install the `cap` CLI
 
 Verify the download, then install the format for your distribution. The target

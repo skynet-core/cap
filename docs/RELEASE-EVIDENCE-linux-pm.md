@@ -274,6 +274,51 @@ commit recording this adds documentation only), artifact digests (table
 above), and target Linux x86-64, version 1.0.0. The stable tag and final
 publication follow the owner's approval.
 
+## 18. Release-candidate re-verification on the feature tip + QEMU/KVM VM qualification (2026-12-09)
+
+The branch gained post-1.0.0 CLI features (per-command help `2dbf807`,
+project toolchain resolution `dac730e`, build-fix `d4226a0`); the release
+candidate was re-verified from tip `d4226a0` and re-packaged.
+
+- **Build-fix:** the 1.0.0 binary had been produced by a manual
+  `-static-libstdc++ -static-libgcc` relink (item 15); `d4226a0` encodes the
+  flags in the bootstrap-dev link line so `make cap` cannot drift from the
+  documented runtime guarantee (NEEDED = libc/libm/ld-linux only).
+- **Checklist on `d4226a0`:** `make check && make bench && make bootstrap`
+  exit 0 — 54 PASS suites, `stress_test_tsan` clean, no-blocking-sync PASS,
+  stage-1 self-check `{"stage":1,"cap_core":"ok","boost":"1_92",
+  "self_check":"passed"}` (log `/tmp/opencode/release-checklist-static.log`).
+- **Coverage corpus:** `toolchain_source.cppm` 97.6% line / 91.5% logic,
+  `scaffold.cppm` 95.8% / 87.0% — line gate met; the logic remainders are
+  gcov inlining artifacts and unreachable defensive branches (exact gap
+  lists recorded in session); a waiver appendix for these two post-1.0.0
+  modules is proposed, pending owner approval.
+- **Artifacts (cap sha256 `466509a122216a61a01f4ac309f64f7d01302eff78c942184e2fd966f68c65c9`;**
+  **`.bootstrap/release/1.0.0-tip/`):**
+
+  | Artifact | sha256 |
+  | --- | --- |
+  | cap-cli_1.0.0_amd64.deb | `2dc27075f3c91c3d5216d2257f391872a8c53a16f8fdbf14cb3d32e6264117e8` |
+  | cap-cli-1.0.0-1.x86_64.rpm | `eee9b367773d79f3714251fbdc2e1534ea246d424b714911a9adb2162c50b01b` |
+  | cap-cli-1.0.0-linux-x86_64.tar.gz | `b2cbb09135d1483684e20af6b646da2786200e6648c1e798bf1b4a62137b3044` |
+
+- **Install-tests:**
+  - **QEMU/KVM VM (new evidence class):** Debian 13.8 genericcloud (sha512
+    verified) booted headless under KVM; `.deb` installed via apt; installed
+    `/usr/bin/cap` byte-identical to the cap sha above; NOTICE present;
+    `cap build --help` runs; `apt remove` clean — **VM-CERTIFY: ALL PASSED**
+    (tooling: `.bootstrap/vm/`, log `vm-certify-output.log`).
+  - **rpm on fedora:44 (podman):** install, byte-identity, NOTICE, help,
+    clean removal — all pass.
+  - **tar relocated, non-root (uid 65534):** byte-identity + help — pass.
+- **Boundary discovered during VM qualification (recorded, not waived):**
+  cap project builds require GCC 16-class support (`-fmodules` +
+  `-fdeps-format=p1689r5`); the VM's default g++ 14 lacks `-fmodules`,
+  clang 19 rejects the `-fdeps-*` flags, and Debian 13 ships no gcc-15/16 —
+  so the functional build smoke cannot run on stock Debian 13. cap itself
+  installs and runs fine there. Documented in GETTING-STARTED; the managed
+  toolchain (ADR-0028 M0) is the permanent resolution.
+
 ## Deferred items (goal scope, recorded with rationale)
 
 - Registry server implementation + authenticated publishing (M5).
