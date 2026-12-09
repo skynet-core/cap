@@ -169,7 +169,7 @@ bootstrap-dev:
 	    set -- "$$@" "$$obj"; \
 	  done; \
 	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -c '$(CURDIR)/projects/cap-cli/main.cpp' -o main.o; \
-	  $(CXX) -fmodules main.o "$$@" "$$boost_prefix/lib/libboost_json.a" -o cap; \
+	  $(CXX) -fmodules -static-libstdc++ -static-libgcc main.o "$$@" "$$boost_prefix/lib/libboost_json.a" -o cap; \
 	  ./cap build --help >/dev/null; \
 	  printf '%s\n' "$$dir/cap" > '$(BOOTSTRAP_ROOT)/dev/.last-dev-cap'; \
 	  printf 'development cap: %s/cap\n' "$$dir"
@@ -177,6 +177,10 @@ bootstrap-dev:
 # Build the development cap CLI and leave a copy at a stable path
 # (.bootstrap/bin/cap). Reuses bootstrap-dev (no duplicated module loop);
 # requires the explicit Boost pin per BOOST-POLICY (BOOST_VERSION/BOOST_COMMIT).
+# The linked binary uses -static-libstdc++/-static-libgcc (bootstrap-dev link
+# line): release artifacts must run with only libc/libm/the dynamic loader
+# (docs/RELEASE-PACKAGING.md + GETTING-STARTED runtime guarantee; the 1.0.0
+# packaging did this relink manually — now encoded so `make cap` cannot drift).
 cap: bootstrap-dev
 	@set -eu; \
 	  dev_cap=$$(cat '$(BOOTSTRAP_ROOT)'/dev/.last-dev-cap 2>/dev/null); \
