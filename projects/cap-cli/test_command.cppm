@@ -1,7 +1,7 @@
 // cap-cli test command: `cap test` (G4 Fixture 4).
 // Normative contract: projects/cap-cli/CONTRACTS.md ("Frozen G4 slice —
 // test command") + projects/cap-test/CONTRACTS.md ("Frozen G4 slice —
-// cap test runner"). Parses the minimal option set (--cxx required
+// cap test runner"). Parses the minimal option set (--cxx optional
 // absolute; --manifest-path optional), loads the workspace, runs every
 // discovered test through cap.test and renders one report line per
 // target. The command exits zero only when every target passed.
@@ -22,6 +22,7 @@ import cap.core.filesystem;
 import cap.core.process;
 import cap.test;
 import cap.workspace;
+import cap.cli.toolchain_source;
 
 export namespace cap::cli {
 
@@ -36,8 +37,9 @@ struct TestCommandOutput {
 
 /// Runs the test command.
 /// @param[in] args std::span<const std::string_view> — Command arguments
-///        after "test" (--cxx PATH required absolute; --manifest-path
-///        PATH optional).
+///        after "test" (--cxx PATH optional absolute; --manifest-path
+///        PATH optional). The C++ compiler resolves from the flag, else
+///        [toolchain] cxx in the project's .cap/config.local.toml.
 /// @return core::Result<TestCommandOutput> — The report or a diagnostic.
 /// @throws std::bad_alloc If constructing results fails.
 /// @throws std::length_error If owned storage exceeds its maximum size.
@@ -84,9 +86,7 @@ core::Result<TestCommandOutput> run_test_command(
           test_invalid("missing or invalid value: " + std::string(flag)));
     *value = std::string(args[i]);
   }
-  if (!cxx)
-    return std::unexpected(test_invalid("--cxx is required"));
-  if (!cxx->starts_with("/"))
+  if (cxx && !cxx->starts_with("/"))
     return std::unexpected(
         test_invalid("tool path must be absolute: --cxx"));
 
@@ -104,8 +104,17 @@ core::Result<TestCommandOutput> run_test_command(
   if (!loaded)
     return std::unexpected(loaded.error());
 
+  // cargo-UX #3: resolve the C++ compiler from the flag or the project's
+  // .cap/config.local.toml; cap test requires cxx only.
+  auto toolchain = resolve_toolchain_source(
+      loaded->root, "", cxx ? *cxx : std::string_view(), "", filesystem);
+  if (!toolchain)
+    return std::unexpected(toolchain.error());
+  if (!toolchain->cxx)
+    return std::unexpected(toolchain_not_configured("cxx"));
+
   core::LocalProcessRunner runner;
-  auto results = cap::test::run_tests(*loaded, *cxx,
+  auto results = cap::test::run_tests(*loaded, *toolchain->cxx,
                                       loaded->root + "/.cap", filesystem,
                                       runner);
   if (!results)

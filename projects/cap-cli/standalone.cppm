@@ -35,6 +35,7 @@ import cap.build.native_binary;
 import cap.build.scheduler;
 import cap.compdb;
 import cap.cli.build_options;
+import cap.cli.toolchain_source;
 import cap.cli.pipeline;
 import cap.cli.workspace_targets;
 
@@ -839,6 +840,22 @@ run_standalone(std::span<const std::string_view> args,
     auto context = resolve_context(*options, filesystem);
     if (!context)
       return std::unexpected(context.error());
+    // cargo-UX #3: resolve the toolchain from flags or the project's
+    // .cap/config.local.toml; a build requires all three tools.
+    auto toolchain = resolve_toolchain_source(context->loaded.root,
+                                              options->cc, options->cxx,
+                                              options->ar, filesystem);
+    if (!toolchain)
+      return std::unexpected(toolchain.error());
+    if (!toolchain->cc)
+      return std::unexpected(toolchain_not_configured("cc"));
+    if (!toolchain->cxx)
+      return std::unexpected(toolchain_not_configured("cxx"));
+    if (!toolchain->ar)
+      return std::unexpected(toolchain_not_configured("ar"));
+    options->cc = *toolchain->cc;
+    options->cxx = *toolchain->cxx;
+    options->ar = *toolchain->ar;
     if (context->is_workspace) {
       // The dependency pipeline stage (CONTRACTS.md "Standalone
       // refinement"): plan, fetch and lock before any build work.

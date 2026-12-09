@@ -6,17 +6,20 @@ interface to building, testing and installing a project. Every command and
 output below was verified against the packaged `cap-cli` binary on
 Linux x86-64 (GCC 16, source-built Boost 1.92).
 
-`cap` has **three commands**:
+`cap` has **five commands**:
 
 | Command | Purpose |
 | --- | --- |
 | `cap build` | resolve, fetch, lock and build targets; emit `compile_commands.json` |
 | `cap test` | discover, build and run `*_test.cpp` targets |
 | `cap install` | build, then publish the binaries to an install root |
+| `cap new` | create a new project directory (`cap.toml` + starter sources) |
+| `cap init` | scaffold a project into an existing directory |
 
-You need a **C compiler, a C++ compiler and an archiver** on the host (the
-package does not bundle them). Add **git** and **curl** only when you use Git
-or registry dependencies.
+You need a **C compiler, a C++ compiler and an archiver** on the host; tell CAP
+about them once per project via `.cap/config.local.toml` (section 3). Add
+**git** and **curl** only when you use Git or registry dependencies. Managed
+bundled toolchains are planned (ADR-0028); today the host toolchain is used.
 
 ## 1. Install the `cap` CLI
 
@@ -44,7 +47,9 @@ cap build --help
 ## 2. Create a project
 
 A project is a directory with a `cap.toml` manifest and its sources. The
-manifest is TOML with `manifest-version = 1`.
+manifest is TOML with `manifest-version = 1`. Scaffold one with
+`cap new hello` (binary) or `cap new --library hello`; `cap init` scaffolds
+into an existing directory. Library is the default kind. The layout:
 
 ```
 hello/
@@ -85,9 +90,24 @@ Paths are project-relative and may contain spaces.
 
 ## 3. Build
 
+Point CAP at your toolchain once per project — `.cap/config.local.toml` is
+local and git-ignored:
+
 ```sh
-cap build --cc /usr/bin/gcc --cxx /usr/bin/g++ --ar /usr/bin/ar \
-  --manifest-path cap.toml
+mkdir -p .cap
+cat > .cap/config.local.toml <<'EOF'
+[toolchain]
+cc  = "/usr/bin/gcc"
+cxx = "/usr/bin/g++"
+ar  = "/usr/bin/ar"
+EOF
+```
+
+Then build from anywhere inside the project — CAP discovers `cap.toml` by
+walking up from the working directory:
+
+```sh
+cap build
 ```
 
 ```
@@ -98,8 +118,25 @@ compdb:   /path/to/hello/.cap/build/cap-XXXXXX/compile_commands.json
 - `artifact:` is the built executable — run it directly.
 - `compdb:` is the exact `compile_commands.json` for clangd/editor tooling.
 - Build state defaults to `.cap/build/`; override with `--build-root PATH`.
-- `--cc`, `--cxx`, `--ar` must be tool paths; `--manifest-path` may be the
-  `cap.toml` or the directory containing it.
+- Tool resolution order: explicit `--cc`/`--cxx`/`--ar` flags, else
+  `[toolchain]` in `.cap/config.local.toml`, else a clear error. Paths must
+  be absolute.
+- `--manifest-path` is optional: it accepts the `cap.toml` or the directory
+  containing it. Without it, the project is discovered from the working
+  directory (walk-up).
+
+A committed `cap-toolchain.toml` can declare the intended toolchain identity
+for the whole project (the `rust-toolchain.toml` analogue):
+
+```toml
+[toolchain]
+family = "gcc"
+version = "16.2.1"
+target = "x86_64-linux-gnu"
+```
+
+CAP validates the pin today; it becomes authoritative when managed
+toolchains provision it automatically (ADR-0028, M0).
 
 Selecting targets:
 
@@ -126,7 +163,8 @@ Test targets are **discovered by convention** — every `*_test.cpp` file, with
 no manifest entry. Platform suffixes are honored: `_linux` and
 `_x86_64`/`_amd64` run on this host; `_windows`, `_darwin`, `_arm64` and other
 mismatches are skipped. Each test is an ordinary program with a `main()`
-(assert-based tests work well); CAP compiles and runs it with `--cxx`.
+(assert-based tests work well); CAP compiles and runs it with the resolved
+C++ compiler.
 
 Add `src/hello_test.cpp`:
 
@@ -143,16 +181,18 @@ int main() {
 Run the suite:
 
 ```sh
-cap test --cxx /usr/bin/g++ --manifest-path cap.toml
+cap test
 ```
 
 ```
 PASS hello/hello_test (/path/to/hello/.cap/cap-test/hello-hello_test)
 ```
 
-- `--cxx` must be an **absolute** compiler path.
-- `--manifest-path` accepts the `cap.toml` or its directory, and works
-  workspace-wide (each member's tests are discovered once).
+- `--cxx` is optional: it resolves from the flag, else `[toolchain] cxx` in
+  `.cap/config.local.toml` (section 3); flag paths must be **absolute**.
+- The project is discovered from the working directory; `--manifest-path`
+  accepts the `cap.toml` or its directory, and works workspace-wide (each
+  member's tests are discovered once).
 - One `PASS`/`FAIL` line per target; the command **exits 0 only when every
   target passes**, otherwise 1 — convenient for CI.
 - Test binaries are built under `.cap/cap-test/`.
@@ -164,9 +204,7 @@ than `--standalone` and `--root` are passed through to the build (so dependency
 flags work here too).
 
 ```sh
-cap install --standalone --root ./install-root \
-  --cc /usr/bin/gcc --cxx /usr/bin/g++ --ar /usr/bin/ar \
-  --manifest-path cap.toml
+cap install --standalone --root ./install-root
 ```
 
 ```
@@ -239,17 +277,24 @@ with a digest-mismatch diagnostic before any artifact is reported.
 ## 7. Quick reference
 
 ```sh
-cap build --help                 # the only command with a --help
+cap --help                        # every command and its options
+cap <command> --help              # per-command help (build, test, install, new, init)
 
-cap build   --cc CC --cxx CXX --ar AR --manifest-path cap.toml \
+cap build   [--cc CC] [--cxx CXX] [--ar AR] [--manifest-path cap.toml|DIR] \
             [--workspace | --package NAME | --bin NAME | --lib] \
             [--build-root DIR] [--git PATH --curl PATH --registry-index PATH]
 
-cap test    --cxx /abs/path/to/c++ [--manifest-path cap.toml|DIR]
+cap test    [--cxx /abs/path/to/c++] [--manifest-path cap.toml|DIR]
 
-cap install --standalone --root DIR \
-            --cc CC --cxx CXX --ar AR --manifest-path cap.toml
+cap install --standalone --root DIR [build options]
+
+cap new     [--binary | --library] NAME
+cap init    [--binary | --library] [DIR]
 ```
+
+Tools resolve from flags, else `[toolchain]` in `.cap/config.local.toml`;
+the project is discovered from the working directory when no manifest path
+is given.
 
 ## See also
 

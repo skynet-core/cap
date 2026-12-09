@@ -57,9 +57,12 @@ core::Diagnostic invalid(std::string message) {
 
 std::string_view build_help() {
   return "Build standalone targets or selected workspace targets:\n"
-         "--cc PATH --cxx PATH --ar PATH [--manifest-path PATH] "
+         "[--cc PATH] [--cxx PATH] [--ar PATH] [--manifest-path PATH] "
          "[--build-root PATH] [--package NAME] "
          "[--bin NAME | --lib] [--workspace]\n"
+         "Tools resolve from flags, else .cap/config.local.toml "
+         "[toolchain]; the project is discovered from the working "
+         "directory.\n"
          "Workspace builds include required local static libraries.\n"
          "Dependency builds add: [--git PATH --curl PATH "
          "--registry-index PATH]\n"
@@ -127,8 +130,9 @@ parse_build_options(std::span<const std::string_view> args) {
             invalid("tool path must be absolute: " + std::string(flag)));
     }
   }
-  if (out.cc.empty() || out.cxx.empty() || out.ar.empty())
-    return std::unexpected(invalid("--cc, --cxx and --ar are required"));
+  // --cc/--cxx/--ar are optional here: cap.cli.toolchain_source resolves
+  // them from flags or .cap/config.local.toml; the build entry enforces
+  // that all three resolve (cargo-UX #3).
   if ((out.package && out.workspace) || (out.bin && out.lib))
     return std::unexpected(invalid("incompatible selectors"));
   return out;

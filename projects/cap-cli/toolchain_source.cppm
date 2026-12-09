@@ -1,0 +1,256 @@
+// cap-cli toolchain source: resolve a project's build toolchain from local
+// config and the committed pin (cargo-UX #3). Explicit flags win; otherwise
+// `.cap/config.local.toml [toolchain]` supplies cc/cxx/ar; a committed
+// `cap-toolchain.toml` pin declares the toolchain identity (authoritative
+// once M0 managed toolchains provision it; validated here).
+// Pure configuration resolution — the only IO is reading the two small
+// config files through the injected adapter.
+module;
+
+#include <cstddef>
+#include <expected>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+
+export module cap.cli.toolchain_source;
+
+import cap.core.diagnostic;
+import cap.core.filesystem;
+
+export namespace cap::cli {
+
+/// Resolved toolchain for one project/build. Each tool is resolved
+/// independently (explicit flag, then `.cap/config.local.toml`); a tool
+/// absent from both is nullopt — callers enforce which tools they need.
+struct ToolchainSource {
+  /// Resolved C compiler (absolute), when flagged or configured.
+  std::optional<std::string> cc;
+  /// Resolved C++ compiler (absolute), when flagged or configured.
+  std::optional<std::string> cxx;
+  /// Resolved archiver (absolute), when flagged or configured.
+  std::optional<std::string> ar;
+  /// Committed `cap-toolchain.toml` pin identity, when a pin is present.
+  /// Advisory until M0 provisions the declared toolchain.
+  std::optional<std::string> pin_family;
+  std::optional<std::string> pin_version;
+  std::optional<std::string> pin_target;
+  /// The `.cap/config.local.toml` that was read, when one was present
+  /// (nullopt when no config file exists).
+  std::optional<std::string> config_path;
+};
+
+/// Resolve a project's toolchain.
+/// @param[in] project_dir const std::string& — Discovered project/workspace
+///        root (the directory holding cap.toml).
+/// @param[in] flag_cc, flag_cxx, flag_ar std::string_view — Explicit
+///        --cc/--cxx/--ar overrides; empty when the flag was not given. A
+///        non-empty flag always wins over config.
+/// @param[in] filesystem const core::IFileSystem& — Adapter used to read the
+///        config/pin files; must outlive the call and is not retained.
+/// @return core::Result<ToolchainSource> — The resolved tools and pin, or a
+///         diagnostic. invalid_input when a present config or pin is
+///         malformed or a resolved path is not absolute. An absent config or
+///         pin is not an error (both optional); a tool absent from both flag
+///         and config is nullopt, not an error (callers decide requirement).
+/// @throws std::bad_alloc If constructing the result fails.
+core::Result<ToolchainSource> resolve_toolchain_source(
+    const std::string &project_dir, std::string_view flag_cc,
+    std::string_view flag_cxx, std::string_view flag_ar,
+    const core::IFileSystem &filesystem);
+
+/// Diagnostic for a tool that is neither flagged nor configured.
+/// @param[in] tool std::string_view — Tool name: "cc", "cxx" or "ar".
+/// @return core::Diagnostic — Error-severity invalid_input diagnostic.
+/// @throws std::bad_alloc If constructing the diagnostic fails.
+core::Diagnostic toolchain_not_configured(std::string_view tool);
+
+} // namespace cap::cli
+
+namespace cap::cli {
+namespace {
+
+/// Builds an invalid-input diagnostic.
+/// @param[in] message std::string — Stable reason text.
+/// @return core::Diagnostic — Error-severity invalid_input diagnostic.
+core::Diagnostic toolchain_invalid(std::string message) {
+  return {core::ErrorCode::invalid_input, core::Severity::error,
+          std::move(message), {}, {}, {}};
+}
+
+/// Trim ASCII whitespace from both ends.
+/// @param[in] s std::string_view — Raw slice.
+/// @return std::string_view — Trimmed slice.
+std::string_view trim_ws(std::string_view s) {
+  const auto is_ws = [](char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+  };
+  while (!s.empty() && is_ws(s.front()))
+    s.remove_prefix(1);
+  while (!s.empty() && is_ws(s.back()))
+    s.remove_suffix(1);
+  return s;
+}
+
+/// Parse the simple TOML subset used by the two config files: `[section]`
+/// headers, `key = "double-quoted-value"` assignments, `#` comments and
+/// blank lines. Deliberately NOT a general TOML parser — `.cap/config.local.
+/// toml` and `cap-toolchain.toml` use only this subset, keeping the reader
+/// and its test matrix small. Keys are returned section-qualified
+/// ("toolchain.cc"); a key before any section is unqualified.
+/// @param[in] text std::string_view — File bytes.
+/// @param[in] source const std::string& — Path, for diagnostics.
+/// @return core::Result<std::map<std::string, std::string>> — Parsed keys,
+///         or a diagnostic on a malformed line (1-based line numbers).
+/// @throws std::bad_alloc If allocation fails.
+core::Result<std::map<std::string, std::string>>
+parse_config_toml(std::string_view text, const std::string &source) {
+  std::map<std::string, std::string> out;
+  std::string section;
+  std::size_t i = 0;
+  std::size_t line_no = 0;
+  while (i < text.size()) {
+    const std::size_t eol = text.find('\n', i);
+    std::string_view line =
+        text.substr(i, (eol == std::string_view::npos ? text.size() : eol) - i);
+    i = (eol == std::string_view::npos) ? text.size() : eol + 1;
+    ++line_no;
+    const std::string err_prefix = source + ":" + std::to_string(line_no) + ": ";
+    if (const std::size_t hash = line.find('#'); hash != std::string_view::npos)
+      line = line.substr(0, hash);
+    line = trim_ws(line);
+    if (line.empty())
+      continue;
+    if (line.front() == '[') {
+      if (line.size() < 2 || line.back() != ']')
+        return std::unexpected(
+            toolchain_invalid(err_prefix + "malformed section header"));
+      section = std::string(trim_ws(line.substr(1, line.size() - 2)));
+      continue;
+    }
+    const std::size_t eq = line.find('=');
+    if (eq == std::string_view::npos)
+      return std::unexpected(
+          toolchain_invalid(err_prefix + "expected key = \"value\""));
+    std::string key = std::string(trim_ws(line.substr(0, eq)));
+    std::string_view val = trim_ws(line.substr(eq + 1));
+    if (key.empty() || val.size() < 2 || val.front() != '"' || val.back() != '"')
+      return std::unexpected(toolchain_invalid(
+          err_prefix + "expected a non-empty key and a double-quoted value"));
+    out[section.empty() ? key : section + "." + key] =
+        std::string(val.substr(1, val.size() - 2));
+  }
+  return out;
+}
+
+/// Read and parse an optional config file through the adapter.
+/// @param[in] path const std::string& — File to read.
+/// @param[in] filesystem const core::IFileSystem& — Read adapter.
+/// @return core::Result<std::optional<std::map<std::string, std::string>>> —
+///         nullopt when the file is absent (missing_resource); the parsed
+///         keys when present; a diagnostic when present but unreadable or
+///         malformed.
+/// @throws std::bad_alloc If allocation fails.
+core::Result<std::optional<std::map<std::string, std::string>>>
+read_optional_config(const std::string &path,
+                     const core::IFileSystem &filesystem) {
+  auto file = filesystem.canonicalize(path);
+  if (!file) {
+    if (file.error().code == core::ErrorCode::missing_resource)
+      return std::nullopt;
+    return std::unexpected(file.error());
+  }
+  auto bytes = filesystem.read(*file);
+  if (!bytes)
+    return std::unexpected(bytes.error());
+  std::string text(reinterpret_cast<const char *>(bytes->data()), bytes->size());
+  auto parsed = parse_config_toml(text, path);
+  if (!parsed)
+    return std::unexpected(parsed.error());
+  return parsed;
+}
+
+} // namespace
+
+core::Result<ToolchainSource> resolve_toolchain_source(
+    const std::string &project_dir, std::string_view flag_cc,
+    std::string_view flag_cxx, std::string_view flag_ar,
+    const core::IFileSystem &filesystem) {
+  namespace fs = std::filesystem;
+  ToolchainSource out;
+
+  // Local config: .cap/config.local.toml (optional).
+  const std::string config_path =
+      (fs::path(project_dir) / ".cap" / "config.local.toml").string();
+  auto config = read_optional_config(config_path, filesystem);
+  if (!config)
+    return std::unexpected(config.error());
+  std::map<std::string, std::string> cfg;
+  if (config->has_value()) {
+    cfg = **config;
+    out.config_path = config_path;
+  }
+
+  // Committed pin: cap-toolchain.toml (optional; identity advisory until
+  // M0). A present pin must declare family, version and target.
+  const std::string pin_path =
+      (fs::path(project_dir) / "cap-toolchain.toml").string();
+  auto pin = read_optional_config(pin_path, filesystem);
+  if (!pin)
+    return std::unexpected(pin.error());
+  if (pin->has_value()) {
+    const auto &p = **pin;
+    const auto need = [&](const char *key)
+        -> core::Result<std::string> {
+      const auto it = p.find(std::string("toolchain.") + key);
+      if (it == p.end() || it->second.empty())
+        return std::unexpected(toolchain_invalid(
+            pin_path + ": [toolchain] " + key + " is required"));
+      return it->second;
+    };
+    auto fam = need("family");
+    if (!fam)
+      return std::unexpected(fam.error());
+    auto ver = need("version");
+    if (!ver)
+      return std::unexpected(ver.error());
+    auto tgt = need("target");
+    if (!tgt)
+      return std::unexpected(tgt.error());
+    out.pin_family = *fam;
+    out.pin_version = *ver;
+    out.pin_target = *tgt;
+  }
+
+  // Tool resolution: explicit flag wins, then config; absent from both is
+  // nullopt (the caller decides which tools it requires).
+  const auto pick = [&cfg](std::string_view flag, const char *key)
+      -> std::optional<std::string> {
+    if (!flag.empty())
+      return std::string(flag);
+    const auto it = cfg.find(std::string("toolchain.") + key);
+    if (it != cfg.end() && !it->second.empty())
+      return it->second;
+    return std::nullopt;
+  };
+  out.cc = pick(flag_cc, "cc");
+  out.cxx = pick(flag_cxx, "cxx");
+  out.ar = pick(flag_ar, "ar");
+  for (const auto &tool : {out.cc, out.cxx, out.ar})
+    if (tool.has_value() && !fs::path(*tool).is_absolute())
+      return std::unexpected(
+          toolchain_invalid("resolved toolchain paths must be absolute"));
+  return out;
+}
+
+core::Diagnostic toolchain_not_configured(std::string_view tool) {
+  return toolchain_invalid(std::string("--") + tool +
+                           " is not configured: pass --" + tool +
+                           " or set [toolchain] " + tool +
+                           " in .cap/config.local.toml");
+}
+
+} // namespace cap::cli

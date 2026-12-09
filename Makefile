@@ -163,7 +163,7 @@ bootstrap-dev:
 	    projects/cap-build/actions.cppm projects/cap-build/action_key.cppm projects/cap-build/modules.cppm projects/cap-build/plan.cppm projects/cap-build/scheduler.cppm projects/cap-build/depfile.cppm projects/cap-build/native_binary.cppm \
 	    projects/cap-compdb/src/compdb.cppm projects/cap-toolchain/host.cppm \
 	    projects/cap-test/test.cppm \
-	    projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm projects/cap-cli/scaffold.cppm; do \
+	    projects/cap-cli/toolchain_source.cppm projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm projects/cap-cli/scaffold.cppm; do \
 	    obj=$$(echo "$${src}" | sed 's|/|__|g'); obj=$${obj%.cppm}.o; \
 	    $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem "$$boost_prefix/include" -x c++ -c '$(CURDIR)/'$$src -o "$$obj"; \
 	    set -- "$$@" "$$obj"; \
@@ -171,6 +171,7 @@ bootstrap-dev:
 	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -c '$(CURDIR)/projects/cap-cli/main.cpp' -o main.o; \
 	  $(CXX) -fmodules main.o "$$@" "$$boost_prefix/lib/libboost_json.a" -o cap; \
 	  ./cap build --help >/dev/null; \
+	  printf '%s\n' "$$dir/cap" > '$(BOOTSTRAP_ROOT)/dev/.last-dev-cap'; \
 	  printf 'development cap: %s/cap\n' "$$dir"
 
 # Build the development cap CLI and leave a copy at a stable path
@@ -178,7 +179,7 @@ bootstrap-dev:
 # requires the explicit Boost pin per BOOST-POLICY (BOOST_VERSION/BOOST_COMMIT).
 cap: bootstrap-dev
 	@set -eu; \
-	  dev_cap=$$(ls -1dt '$(BOOTSTRAP_ROOT)'/dev/run.*/cap 2>/dev/null | head -1); \
+	  dev_cap=$$(cat '$(BOOTSTRAP_ROOT)'/dev/.last-dev-cap 2>/dev/null); \
 	  test -n "$$dev_cap" && test -x "$$dev_cap" || { echo 'ERROR: bootstrap-dev produced no cap binary' >&2; exit 1; }; \
 	  mkdir -p '$(BOOTSTRAP_ROOT)/bin'; \
 	  cp "$$dev_cap" '$(BOOTSTRAP_ROOT)/bin/cap'; \
@@ -381,6 +382,7 @@ CAP_TEST_MODULES := \
   projects/cap-build/depfile.cppm projects/cap-build/plan.cppm \
   projects/cap-build/scheduler.cppm projects/cap-build/native_binary.cppm \
   projects/cap-compdb/src/compdb.cppm \
+  projects/cap-cli/toolchain_source.cppm \
   projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm \
   projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm \
   projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm \
@@ -603,6 +605,9 @@ test-cli: test-modules
 	$(call cap_test_build,projects/cap-cli/tests/scaffold_test.cpp,scaffold_test); \
 	$(TEST_RUN) '$(TEST_BIN)/scaffold_test'; \
 	printf 'PASS cap-cli: scaffold_test\n'; \
+	$(call cap_test_build,projects/cap-cli/tests/toolchain_source_test.cpp,toolchain_source_test); \
+	$(TEST_RUN) '$(TEST_BIN)/toolchain_source_test'; \
+	printf 'PASS cap-cli: toolchain_source_test\n'; \
 	$(call cap_test_build,projects/cap-cli/tests/workspace_targets_test.cpp,workspace_targets_test); \
 	$(TEST_RUN) '$(TEST_BIN)/workspace_targets_test' '$(WS_FIXTURE)'; \
 	printf 'PASS cap-cli: workspace_targets_test\n'

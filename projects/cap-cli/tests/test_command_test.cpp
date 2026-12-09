@@ -76,12 +76,21 @@ int main(int argc, char **argv) {
   assert(argc == 2);
   const std::string cxx = argv[1];
 
+  // Work from an empty directory so the no-flags case deterministically
+  // discovers no project (cargo-UX #3: discovery walks up from the cwd).
+  char tmpl[] = "/tmp/cap-test-cmd-cwd-XXXXXX";
+  char *cwd = mkdtemp(tmpl);
+  assert(cwd != nullptr);
+  assert(chdir(cwd) == 0);
+
   // --- Argument validation (all fail before any workspace load). ---
+  // No flags at all: parses, then fails discovering a project from the
+  // working directory (--cxx is no longer required at parse time).
   auto r = call({});
   assert(!r && r.error().code == cap::core::ErrorCode::invalid_input);
   if (r)
     return 1;
-  assert(r.error().message.find("--cxx is required") != std::string::npos);
+  assert(r.error().message.find("no manifest found") != std::string::npos);
 
   r = call({"--cxx", "g++"}); // relative tool path
   assert(!r && r.error().message.find("absolute") != std::string::npos);
@@ -159,6 +168,15 @@ int main(int argc, char **argv) {
   r = call({"--cxx", cxx, "--manifest-path", (empty_ws / "cap.toml").string()});
   assert(r && r->all_passed && r->lines.size() == 1 &&
          r->lines[0] == "(no test targets)");
+
+  // --- No --cxx flag and no config: the not-configured diagnostic. ---
+  const fs::path noconf_ws = root / "noconf";
+  write_file(noconf_ws / "cap.toml", workspace_manifest());
+  write_file(noconf_ws / "app" / "cap.toml", app_manifest());
+  write_file(noconf_ws / "app" / "ok_test.cpp", k_pass);
+  r = call({"--manifest-path", noconf_ws.string()});
+  assert(!r &&
+         r.error().message.find("not configured") != std::string::npos);
 
   fs::remove_all(root);
   std::printf("cap-cli: test command checks passed\n");

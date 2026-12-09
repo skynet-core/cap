@@ -47,7 +47,8 @@ int main(int argc, char **argv) {
   assert(cli::build_help().find("static libraries") != std::string_view::npos);
   assert(cli::build_help().find("--lib") != std::string_view::npos);
   assert(cli::build_help().find("--workspace") != std::string_view::npos);
-  assert(!parse({}));
+  // No flags at all parses (cargo-UX #3): tools resolve from the project.
+  assert(parse({}));
   assert(!parse({"--help", "--lib"}));
   assert(!parse({"--unknown"}));
   assert(!parse({"--cc"}));
@@ -122,10 +123,14 @@ int main(int argc, char **argv) {
       assert(!parse({flag, "--cc"}));  // value looks like a flag
       assert(!parse({flag, "--cxx"}));
     }
-    // Each required tool in turn may be omitted.
-    assert(!parse({"--cc", "/cc", "--cxx", "/cxx"}));  // no ar
-    assert(!parse({"--cxx", "/cxx", "--ar", "/ar"}));  // no cc
-    assert(!parse({"--cc", "/cc", "--ar", "/ar"}));    // no cxx
+    // Tools are optional at parse time (cargo-UX #3): each can be omitted
+    // in turn and resolves later from .cap/config.local.toml.
+    auto no_ar = parse({"--cc", "/cc", "--cxx", "/cxx"});
+    assert(no_ar && no_ar->ar.empty());
+    auto no_cc = parse({"--cxx", "/cxx", "--ar", "/ar"});
+    assert(no_cc && no_cc->cc.empty());
+    auto no_cxx = parse({"--cc", "/cc", "--ar", "/ar"});
+    assert(no_cxx && no_cxx->cxx.empty());
   }
 
   core::LocalFileSystem io;
