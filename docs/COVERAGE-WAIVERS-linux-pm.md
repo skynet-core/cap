@@ -231,11 +231,22 @@ edges are additional validation/error corners. *Owner:* per module lane.
 
 ## Approval
 
-Approval of these waivers, on the exact candidate commit, is the owner's
-decision. Record below at freeze:
+**APPROVED** — owner decision via the Linux PM release session, 2026-12-09.
 
-- Owner: ______________________  Date: ____________
-- Candidate commit: ______________________
-- Scope approved: ☐ all classes ☐ class A/B/C/D/E only (test debt to be
-  lifted first) ☐ specific modules (list): ______________________
-- Conditions / amendments: ______________________
+- Owner: vasyl (release decision session; git identity `vasyl@localhost`)
+- Date: 2026-12-09
+- Candidate commit: the commit recording this approval (frozen and tagged at
+  checklist-green). Coverage basis: `coverage-corpus3` on code `5a0b456`;
+  the coordinator probe `e10ab38` is test-only and adds no measured coverage.
+- Scope approved: **all classes** — structural caps A–E waived as recorded;
+  test debt F waived with post-release lift tracking (not lifted for this
+  release).
+- Conditions / amendments: none. The class-F test-debt lifts (~700 edges) are
+  tracked post-release. The structural caps (A–E) are not lift-able without
+  source changes (dead-code removal, injection seams) or a fault-injection
+  harness, recorded as cap-core T05 follow-up.
+
+Final production publication remains separately gated
+(`RELEASE-CHECKLIST.md`: an authorized human approves the audited commit,
+artifact digests and target before publication). This waiver approval does
+not by itself authorize publication.
