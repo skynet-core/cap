@@ -75,30 +75,43 @@ fixtures 1–7 coverage). Local gate per owner direction (CI disabled
   Raw 95% is unreachable for error-heavy modules without a fault-injection
   harness (build_options: 83.5% raw vs 96.3% logic on identical tests; its
   25 raw-gap edges are all bad_alloc paths).
-- Lift status after the second sound corpus (`coverage-corpus` re-run on
-  the lifted tree; 51 suites green; per-binary `.gcda` unioned):
-  **7 modules pass the 95/95 logic gate** — cap-lock/project 97.1/98.4,
+- Lift status after the third sound corpus (`coverage-corpus3`; 51 suites
+  green; per-binary `.gcda` unioned; code basis `5a0b456`):
+  **10 modules pass the 95/95 logic gate** — cap-lock/project 97.1/98.4,
   cap-cache/local_store 99.0/97.9, cap-workspace/dependencies 96.4/95.7,
-  cap-build/action_key 98.0/98.1, cap-cli/build_options 98.0/96.3,
-  cap-core/stop_token 100/100, cap-core/diagnostic (inline — vacuous).
-  Fixture-critical lifts landed and measured: install_command 75.6 →
-  84.7 line / 55.4 → 65.9 logic (`1f842a7`; remaining gaps are staging
-  fault-injection paths — the module constructs its own LocalFileSystem,
-  so they need a seam amendment or a recorded waiver), pipeline 81.9 →
-  93.2 line / 55.4 → 78.5 logic (`0857d98`, incl. the registry-index
-  JSON crash fix; remaining gaps are defensive internal-invariant
-  branches the public flow cannot reach). 26 modules remain below the
-  gate. Capped-below-gate analysis recorded per module:
-  workspace_targets ceilings at 94.9% (4 compiler-generated edges in the
-  6-line `invalid()` helper are 5% of its edge budget), scheduler at
-  ~94.6% (8 of 11 gaps are the thread-launch-failure `catch(...)` block
-  — no injection seam), coordinator at ~91% (21 coroutine-machinery
-  edges coverable by a parking-fetcher probe + 5 unreachable
-  defensive null-session branches). Near-pass requiring +1..+7 testable
-  edges: lock_local (320/337), plan (161/170), resolver (385/410),
-  depfile (123/136). Genuinely-unexercised modules recorded for tests:
-  cap-core/clock (0/3 lines), cap-core/logger (0/6 lines). Waivers, if
-  any, are recorded here with owner approval before candidate freeze.
+  cap-build/action_key 98.0/97.2, cap-cli/build_options 98.0/96.3,
+  cap-core/stop_token 100/100, cap-core/diagnostic (inline — vacuous),
+  plus cap-lock/lock_local 99.3/96.1, cap-build/plan 98.4/97.1,
+  cap-resolver/resolver 98.9/96.6 (lifts `5a0b456`: lock path/name grammar
+  rejection, plan output-identity rejection, resolver precedence/selection
+  corners). Fixture-critical lifts landed earlier and measured:
+  install_command 75.6 → 84.7 line / 55.4 → 65.9 logic (`1f842a7`),
+  pipeline 81.9 → 93.2 line / 55.4 → 78.5 logic (`0857d98`, incl. the
+  registry-index JSON crash fix).
+- cap-build/depfile lifted 90.4 → 91.9 logic but is **capped below the
+  gate**: L136–137 are dead code (`decode_token` consumes every backslash
+  run and only breaks on whitespace/newline, so the post-dependency
+  `\<newline>` check can never fire) and the L70/76/79/116 `pos==size` /
+  `pos+1>=size` guards cannot fire given the LF-terminated precondition
+  (ceiling ≈ 92.6%).
+- **Structural finding (2026-12-09):** the frozen 95/95 gate is **not
+  achievable for the 23 below-gate modules** — the dominant blockers are
+  structural (dead code, unreachable defensive guards, compiler-generated
+  edges, coroutine-frame machinery gcov does not record under module
+  builds, fork/exec gcov-unrecordable, fault-injection-only branches with
+  no seam), not test effort alone; a ~700-edge subset is genuine test debt
+  (lift-able, deferred post-release). Full per-module analysis, reason
+  classes (A–F) and the proposed waivers are recorded in
+  [`COVERAGE-WAIVERS-linux-pm.md`](COVERAGE-WAIVERS-linux-pm.md), pending
+  owner approval at freeze. The coordinator park probe (`e10ab38`) is a
+  behavioral test of the `fetch_cached` suspend/resume path; it adds no
+  measured coverage (coroutine-frame edges are gcov-unrecordable —
+  merge-annotation shows them never-executed even with the probe).
+- cap-core/clock and cap-core/logger read 0% in the corpus table, which is
+  a **measurement artifact**: gcov run on primitives_test's own
+  `clock.gcda` reports 40% of 5 lines (primitives_test exercises
+  `SystemClock::monotonic_now` and `CaptureLogger::emit`). They are thin
+  wrappers; recorded under the cap-core waiver.
 
 ## 8. ADR-0027 concurrency conformance
 
