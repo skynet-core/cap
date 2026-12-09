@@ -80,7 +80,7 @@ reflection-probe: prerequisites
 	@'$(BOOTSTRAP_ROOT)/probes/reflection-probe'
 	@printf 'reflection-probe: pinned compiler supports C++26 reflection (^^T syntax, -freflection)\n'
 
-.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host core-test sanitize core-coverage coverage-corpus test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
+.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host toolchain-m0-driver core-test sanitize core-coverage coverage-corpus test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
 help:
 	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:
@@ -548,6 +548,14 @@ test-toolchain: test-modules
 	out=$$(mktemp -u '$(TEST_DIR)/scratch/syslib-out.XXXXXXXX'); \
 	$(TEST_RUN) '$(TEST_BIN)/system_libraries_test' '$(CC)' '$(CXX)' '$(AR_TOOL)' "$$out"; \
 	printf 'PASS cap-toolchain: system_libraries_test\n'
+
+# M0 pipeline driver (dev harness for the cap-toolchain lifecycle): links
+# the cap-toolchain M0 modules with static libstdc++/libgcc so it runs on
+# qualified target distros (Debian 13 class) without a host toolchain.
+toolchain-m0-driver: test-modules
+	@mkdir -p '$(BOOTSTRAP_ROOT)/bin'
+	@cd '$(TEST_MODULES_DIR)' && $(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -static-libstdc++ -static-libgcc -isystem '$(BOOST_INC)' '$(CURDIR)/tools/toolchain/m0-driver.cpp' $(CAP_TEST_OBJECTS) '$(BOOST_JSON_LIB)' -o '$(BOOTSTRAP_ROOT)/bin/m0-driver'
+	@printf 'm0-driver: %s/bin/m0-driver\n' '$(BOOTSTRAP_ROOT)'
 
 test-build: test-modules
 	@set -eu; \

@@ -8,12 +8,30 @@
     and the ed25519 verifier they exercise do not exist yet) — recorded,
     not skipped. T01 closes when goldens are committed with T02.
 - [ ] T02: Implement minimal vertical slice with C++26 and injected IO.
-  - 2026-12-09: the embedded ed25519 verifier (catalog signature step) is
-    implemented and cross-validated (`cap.toolchain.ed25519`, 136 vectors:
-    SHA-512, field multiplication, RFC 8032 + openssl + tamper negatives;
-    the harness caught and fixed a real f_sub inter-limb borrow bug).
-    Remaining slice: bundle manifest, catalog parse/verify wiring, store,
-    local-folder archive adapter.
+  - 2026-12-09: vertical slice implemented and certified. Modules:
+    `cap.toolchain.ed25519` (136 cross-validation vectors; the harness
+    caught and fixed a real f_sub inter-limb borrow bug),
+    `cap.toolchain.bundle` (strict manifest schema),
+    `cap.toolchain.catalog` (parse/validate + minisign-format ed25519
+    verification, key id = SHA-512(anchor)[0:8] M0 convention),
+    `cap.toolchain.archive` (IToolchainArchive + LocalFolderArchive),
+    `cap.toolchain.store` (IStoreIo + LocalStoreIo; atomic staged install,
+    layout/component validation, de-duplicated reuse, uninstall, staging
+    cleanup on every failure path). Tests: make test-toolchain green
+    (7 suites; store fixtures cover the T01 inventory: install, reuse,
+    digest/component/symlink/unexpected-entry tamper, extraction-failure
+    injection, grammar, uninstall).
+  - Dev pipeline (tools/toolchain/): make-m0-bundle.sh (deterministic
+    pack — byte-identical repack verified; openssl signing; minisig
+    catalog signatures; dev keypair generation) + m0-driver.cpp (fetch →
+    verify → install → probe harness, static libstdc++).
+  - **Qualified on host AND in the Debian 13.8 QEMU/KVM VM**: signed
+    synthetic bundle fetched, signature + digest verified, installed into
+    the content-addressed store, probed via cap.toolchain.host (triple
+    x86_64-linux-gnu) — M0-DRIVER: PIPELINE COMPLETE on both.
+  - Remaining for M0 completion: the REAL source-built GCC bundle (hours-
+    long build; replaces the synthetic stub tree in make-m0-bundle.sh) and
+    the cap CLI wiring (M1/M2: embedded anchor, selection, auto-provision).
 - [ ] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
 - [ ] T04: Add cross-module integration and regression fixtures.
 - [ ] T05: Implement cancellation, integrity and atomicity behavior where applicable.
