@@ -81,8 +81,9 @@ if [ ! -d "$WORK/src/binutils-${BINUTILS_VERSION}" ]; then
   tar -xJf "$WORK/src/binutils-${BINUTILS_VERSION}.tar.xz" -C "$WORK/src"
 fi
 
-# Container build (debian:13-slim => glibc 2.41 target).
-rm -rf "$WORK/install"
+# Container build (debian:13-slim => glibc 2.41 target). The install dir
+# is preserved across runs: the container script skips components that are
+# already installed (a failed GCC configure must not discard binutils work).
 mkdir -p "$WORK/install"
 cp "$REPO/tools/toolchain/gcc-bundle-container-build.sh" "$WORK/inside-build.sh"
 chmod +x "$WORK/inside-build.sh"

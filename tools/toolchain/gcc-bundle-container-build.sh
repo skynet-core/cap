@@ -23,24 +23,36 @@ gcc --version | head -1
 echo "=== container build start: $(date -u +%FT%TZ) ==="
 
 # --- binutils (provides ar for the bundle) ---
-mkdir -p "$WORK/build-binutils"
-cd "$WORK/build-binutils"
-"$WORK/src/binutils-$BINUTILS_VERSION/configure" \
-  --prefix="$INSTALL" --disable-nls --disable-werror --disable-doc
-make -j"$JOBS"
-make install
+if [ -x "$INSTALL/bin/ar" ]; then
+  echo "=== binutils already installed — skipping ==="
+else
+  mkdir -p "$WORK/build-binutils"
+  cd "$WORK/build-binutils"
+  "$WORK/src/binutils-$BINUTILS_VERSION/configure" \
+    --prefix="$INSTALL" --disable-nls --disable-werror --disable-doc
+  make -j"$JOBS"
+  make install
+fi
 
 # --- GCC (c,c++ only; single-stage bootstrap by the container compiler) ---
-mkdir -p "$WORK/build-gcc"
-cd "$WORK/build-gcc"
-"$WORK/src/gcc-$GCC_VERSION/configure" \
-  --prefix="$INSTALL" \
-  --enable-languages=c,c++ \
-  --disable-bootstrap \
-  --disable-nls --disable-doc \
-  --with-pkgversion="cap-M0-bundle-78d4ac73"
-make -j"$JOBS"
-make install
+# --disable-multilib: x86_64-only (the 32-bit dev libraries the default
+# multilib probe needs are absent in the slim image and unneeded here).
+if [ -x "$INSTALL/bin/gcc" ]; then
+  echo "=== gcc already installed — skipping ==="
+else
+  rm -rf "$WORK/build-gcc"
+  mkdir -p "$WORK/build-gcc"
+  cd "$WORK/build-gcc"
+  "$WORK/src/gcc-$GCC_VERSION/configure" \
+    --prefix="$INSTALL" \
+    --enable-languages=c,c++ \
+    --disable-bootstrap \
+    --disable-multilib \
+    --disable-nls --disable-doc \
+    --with-pkgversion="cap-M0-bundle-78d4ac73"
+  make -j"$JOBS"
+  make install
+fi
 
 echo "=== container build done: $(date -u +%FT%TZ) ==="
 "$INSTALL/bin/gcc" --version | head -1
