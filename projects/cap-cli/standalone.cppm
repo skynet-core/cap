@@ -848,7 +848,7 @@ run_standalone(std::span<const std::string_view> args,
     auto toolchain = resolve_project_toolchain(context->loaded.root,
                                                options->cc, options->cxx,
                                                options->ar, filesystem,
-                                               store_io);
+                                               store_io, runner);
     if (!toolchain)
       return std::unexpected(toolchain.error());
     if (!toolchain->cc)

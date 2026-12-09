@@ -282,7 +282,41 @@ second build with the committed lockfile and a warm cache reproduces from the
 verified inputs even with the network disabled; a corrupted cache entry fails
 with a digest-mismatch diagnostic before any artifact is reported.
 
-## 7. Quick reference
+## 7. Managed toolchains (optional)
+
+Instead of configuring host compilers, a project can pin a managed
+toolchain identity in `cap-toolchain.toml` (committed, like
+`rust-toolchain.toml`):
+
+```toml
+[toolchain]
+family = "gcc"
+version = "16.2.0"
+target = "x86_64-linux-gnu"
+```
+
+With a pin present, `cap build` / `cap test` resolve the toolchain from
+cap's verified store (`CAP_TOOLCHAIN_STORE`, else `~/.cap/toolchains`) —
+explicit flags still override. A pinned toolchain that is not installed is
+**auto-provisioned on demand** when `CAP_TOOLCHAIN_ARCHIVE` names an
+archive folder (a signed catalog + bundles, e.g. one produced by
+`tools/toolchain/build-gcc-bundle.sh`): cap fetches, verifies the ed25519
+catalog signature against its embedded anchor, verifies the bundle digest,
+and installs atomically into the store — the same lifecycle as the explicit
+commands:
+
+```sh
+cap toolchain install <archive-dir>   # verify + install every catalog entry
+cap toolchain list                    # report installed toolchains
+```
+
+There is no silent fallthrough: a pin that cannot be resolved (no archive
+source, no matching catalog entry, signature/digest failure) fails the
+build with a structured diagnostic. Installation needs roughly 4× the
+bundle size of free disk (archive + intermediate tar + extracted tree; a
+550 MB bundle peaks at ~4.2 GB).
+
+## 8. Quick reference
 
 ```sh
 cap --help                        # every command and its options

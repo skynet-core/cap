@@ -50,8 +50,12 @@
   - Store layout validation amended for real toolchains (top level + bin/
     strict; lib//include/ unrestricted; no symlinks) — CONTRACTS.md
     records the amendment.
-  - Remaining: cap CLI wiring (M1/M2: embedded anchor constant, selection,
-    auto-provision) and the M0 real-bundle CI reproducibility run.
+  - Done since: embedded anchor + `cap toolchain install/list` (M1),
+    pin→store selection in cap build/test (M1), on-demand auto-provisioning
+    via `CAP_TOOLCHAIN_ARCHIVE` (M2) — all qualified host + Debian 13 VM
+    with the real bundle (fresh-store auto-provision e2e).
+  - Remaining: M1 configured default toolchain, M3 target capabilities,
+    M0 real-bundle CI reproducibility run.
 - [ ] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
 - [ ] T04: Add cross-module integration and regression fixtures.
 - [ ] T05: Implement cancellation, integrity and atomicity behavior where applicable.

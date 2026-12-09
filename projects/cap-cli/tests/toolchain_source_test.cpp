@@ -15,6 +15,7 @@
 
 import cap.core.diagnostic;
 import cap.core.filesystem;
+import cap.core.process;
 import cap.toolchain.store;
 import cap.cli.toolchain_source;
 
@@ -284,6 +285,7 @@ int main() {
 
   // === M1 selection: resolve_project_toolchain (pin → managed store) ===
   cap::toolchain::LocalStoreIo store_io;
+  cap::core::LocalProcessRunner runner;
   const std::string store_root = (fs::path(root) / "m1-store").string();
   setenv("CAP_TOOLCHAIN_STORE", store_root.c_str(), 1);
 
@@ -319,7 +321,7 @@ int main() {
   // --- pin + empty store -> missing_resource (no silent fallthrough) ---
   {
     auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
-                                                 filesystem, store_io);
+                                                 filesystem, store_io, runner);
     assert(!r.has_value());
     assert(r.error().code == cap::core::ErrorCode::missing_resource);
     assert(r.error().message.find("cap toolchain install") !=
@@ -330,7 +332,7 @@ int main() {
   make_store_entry(std::string(64, 'd'), "gcc", "16.2.0");
   {
     auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
-                                                 filesystem, store_io);
+                                                 filesystem, store_io, runner);
     assert(r.has_value());
     assert(r->cc && *r->cc == store_root + "/" + std::string(64, 'd') + "/bin/cc");
     assert(r->cxx && *r->cxx == store_root + "/" + std::string(64, 'd') + "/bin/cxx");
@@ -343,7 +345,7 @@ int main() {
   {
     auto r = cap::cli::resolve_project_toolchain(pinned.string(), "/flag-cc",
                                                  "/flag-cxx", "/flag-ar",
-                                                 filesystem, store_io);
+                                                 filesystem, store_io, runner);
     assert(r.has_value());
     assert(r->cc && *r->cc == "/flag-cc");
     assert(r->cxx && *r->cxx == "/flag-cxx");
@@ -356,7 +358,7 @@ int main() {
   {
     fs::remove(fs::path(store_root) / std::string(64, 'd') / "bin/ar");
     auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
-                                                 filesystem, store_io);
+                                                 filesystem, store_io, runner);
     assert(!r.has_value());
     assert(r.error().code == cap::core::ErrorCode::integrity_failure);
     write(fs::path(store_root) / std::string(64, 'd') / "bin/ar",
@@ -370,7 +372,7 @@ int main() {
                "[toolchain]\nfamily = \"gcc\"\nversion = \"99.0.0\"\n"
                "target = \"x86_64-linux-gnu\"\n");
     auto r = cap::cli::resolve_project_toolchain(other.string(), "", "", "",
-                                                 filesystem, store_io);
+                                                 filesystem, store_io, runner);
     assert(!r.has_value());
     assert(r.error().code == cap::core::ErrorCode::missing_resource);
   }
@@ -379,7 +381,7 @@ int main() {
   make_store_entry(std::string(64, 'e'), "gcc", "16.2.0");
   {
     auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
-                                                 filesystem, store_io);
+                                                 filesystem, store_io, runner);
     assert(!r.has_value());
     assert(r.error().code == cap::core::ErrorCode::invalid_input);
     assert(r.error().message.find("ambiguous") != std::string::npos);
@@ -392,13 +394,13 @@ int main() {
                "[toolchain]\ncc = \"/cfg-cc\"\ncxx = \"/cfg-cxx\"\n"
                "ar = \"/cfg-ar\"\n");
     auto r = cap::cli::resolve_project_toolchain(plain.string(), "", "", "",
-                                                 filesystem, store_io);
+                                                 filesystem, store_io, runner);
     assert(r.has_value());
     assert(r->cc && *r->cc == "/cfg-cc");
     assert(r->cxx && *r->cxx == "/cfg-cxx");
     assert(r->ar && *r->ar == "/cfg-ar");
     auto r2 = cap::cli::resolve_project_toolchain(plain.string(), "/f-cc", "",
-                                                  "", filesystem, store_io);
+                                                  "", filesystem, store_io, runner);
     assert(r2.has_value());
     assert(r2->cc && *r2->cc == "/f-cc");
   }
@@ -410,7 +412,7 @@ int main() {
     std::string saved_home = old_home ? old_home : "";
     setenv("HOME", (fs::path(root) / "fake-home").string().c_str(), 1);
     auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
-                                                 filesystem, store_io);
+                                                 filesystem, store_io, runner);
     // The fake-home store does not exist -> missing_resource naming it.
     assert(!r.has_value());
     assert(r.error().code == cap::core::ErrorCode::missing_resource);
@@ -420,6 +422,29 @@ int main() {
     else
       unsetenv("HOME");
     setenv("CAP_TOOLCHAIN_STORE", store_root.c_str(), 1);
+  }
+
+  // --- M2 guard: an ambiguous store is NOT auto-provisioned over ---
+  {
+    setenv("CAP_TOOLCHAIN_ARCHIVE", "/nonexistent-archive-dir", 1);
+    auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
+                                                 filesystem, store_io,
+                                                 runner);
+    // The store holds two matching entries: invalid_input surfaces instead
+    // of a provisioning attempt (only missing_resource auto-provisions).
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::invalid_input);
+  }
+
+  // --- M2: missing pin + archive source configured -> provisioning
+  // attempts and its fetch failure surfaces as missing_resource ---
+  {
+    auto r = cap::cli::resolve_project_toolchain(
+        (fs::path(root) / "pinned-other").string(), "", "", "", filesystem,
+        store_io, runner);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::missing_resource);
+    unsetenv("CAP_TOOLCHAIN_ARCHIVE");
   }
 
   std::printf("cap-cli toolchain source: all checks passed\n");

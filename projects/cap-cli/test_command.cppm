@@ -105,19 +105,20 @@ core::Result<TestCommandOutput> run_test_command(
   if (!loaded)
     return std::unexpected(loaded.error());
 
-  // cargo-UX #3 + M1 selection: resolve the C++ compiler from the flag,
-  // the project's committed pin (managed store) or .cap/config.local.toml;
-  // cap test requires cxx only.
+  // cargo-UX #3 + M1 selection + M2 auto-provision: resolve the C++
+  // compiler from the flag, the project's committed pin (managed store,
+  // auto-provisioned from CAP_TOOLCHAIN_ARCHIVE when missing) or
+  // .cap/config.local.toml; cap test requires cxx only.
+  core::LocalProcessRunner runner;
   cap::toolchain::LocalStoreIo store_io;
   auto toolchain = resolve_project_toolchain(
       loaded->root, "", cxx ? *cxx : std::string_view(), "", filesystem,
-      store_io);
+      store_io, runner);
   if (!toolchain)
     return std::unexpected(toolchain.error());
   if (!toolchain->cxx)
     return std::unexpected(toolchain_not_configured("cxx"));
 
-  core::LocalProcessRunner runner;
   auto results = cap::test::run_tests(*loaded, *toolchain->cxx,
                                       loaded->root + "/.cap", filesystem,
                                       runner);

@@ -159,6 +159,20 @@ sign the catalog with the dev key → place catalog + bundle in the local
 archive folder. M0 delivers ONE bootstrap toolchain (GCC, host target)
 through this pipeline.
 
+#### M2 auto-provisioning (amendment 2026-12-09)
+A pin that does not resolve to an installed store toolchain
+(`missing_resource`) is auto-provisioned on demand when
+`CAP_TOOLCHAIN_ARCHIVE` names an archive folder:
+`cap.toolchain.provision::provision_pinned` fetches the signed catalog,
+verifies the ed25519 signature against the embedded anchor, locates the
+entry matching the pinned identity and installs it through the frozen M0
+lifecycle — verification steps identical to `cap toolchain install`, only
+the trigger differs. A corrupted or ambiguous store (`integrity_failure` /
+`invalid_input`) is never auto-"fixed"; the diagnostic surfaces. Without an
+archive source: `missing_resource` with install guidance.
+`cap.cli.toolchain_source::resolve_project_toolchain` orchestrates the
+precedence: flags > pin→store (auto-provision) > config > not-configured.
+
 ### M1 local host probe (`cap.toolchain.host`)
 `HostTools` owns absolute executable paths for C compiler, C++ compiler, and archiver. `HostToolchain` owns those tools and their verified common host triple. `probe_host_toolchain(tools, runner)` is pure orchestration over an injected `cap::core::IProcessRunner`: direct argv only, empty environment allowlist, bounded 10-second invocations, no filesystem mutation/network/PATH lookup/install. It queries both GCC drivers with `-dumpmachine`, requiring exactly one newline-terminated line equal to `x86_64-linux-gnu` or `x86_64-pc-linux-gnu` and equal between drivers. It validates tool paths as absolute and NUL-free. The archiver is checked using `--version` (success status and nonempty output); GNU ar wrapper dependencies are outside this probe. Failures return structured diagnostics with tool/operation context. This is host identification only, not cross-compilation, authenticity, SDK resolution, or an action environment contract.
 

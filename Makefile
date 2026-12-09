@@ -170,6 +170,7 @@ bootstrap-dev:
 	    projects/cap-toolchain/anchor.cppm projects/cap-toolchain/ed25519.cppm \
 	    projects/cap-toolchain/bundle.cppm projects/cap-toolchain/catalog.cppm \
 	    projects/cap-toolchain/archive.cppm projects/cap-toolchain/store.cppm \
+	    projects/cap-toolchain/provision.cppm \
 	    projects/cap-test/test.cppm \
 	    projects/cap-cli/toolchain_source.cppm projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm projects/cap-cli/scaffold.cppm projects/cap-cli/toolchain_command.cppm; do \
 	    obj=$$(echo "$${src}" | sed 's|/|__|g'); obj=$${obj%.cppm}.o; \
@@ -392,6 +393,7 @@ CAP_TEST_MODULES := \
   projects/cap-toolchain/ed25519.cppm \
   projects/cap-toolchain/bundle.cppm projects/cap-toolchain/catalog.cppm \
   projects/cap-toolchain/archive.cppm projects/cap-toolchain/store.cppm \
+  projects/cap-toolchain/provision.cppm \
   projects/cap-toolchain/host.cppm \
   projects/cap-test/test.cppm \
   projects/cap-build/actions.cppm projects/cap-build/action_key.cppm \

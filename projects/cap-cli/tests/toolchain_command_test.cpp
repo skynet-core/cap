@@ -20,6 +20,7 @@ import cap.core.digest;
 import cap.core.filesystem;
 import cap.core.process;
 import cap.toolchain.ed25519;
+import cap.toolchain.provision;
 import cap.toolchain.store;
 import cap.cli.toolchain_command;
 
@@ -229,6 +230,49 @@ int main(int argc, char **argv) {
   assert(installed->lines[0].starts_with("installed: gcc-16.2.0-x86_64-linux-gnu "));
   assert(installed->lines[0].find(bundle_sha) != std::string::npos);
   assert(io.exists(store + "/" + bundle_sha + "/bin/cc"));
+
+  // --- 5b. M2 auto-provisioning: provision_pinned from the signed archive ---
+  {
+    const std::string prov_store = (work / "store-prov").string();
+    auto sel = cap::toolchain::provision_pinned(
+        archive.string(), prov_store, "gcc", "16.2.0", "x86_64-linux-gnu",
+        std::span<const std::byte>(anchor), tar_tool, zstd_tool, filesystem,
+        runner, io);
+    assert(sel.has_value());
+    if (!sel.has_value())
+      std::fprintf(stderr, "provision failed: %s\n",
+                   sel.error().message.c_str());
+    assert(sel->root == prov_store + "/" + bundle_sha);
+    assert(sel->cxx == sel->root + "/bin/cxx");
+    assert(io.exists(sel->cxx));
+  }
+  {
+    // wrong identity -> missing_resource (catalog lists what it has)
+    auto sel = cap::toolchain::provision_pinned(
+        archive.string(), (work / "store-prov2").string(), "gcc", "99.0.0",
+        "x86_64-linux-gnu", std::span<const std::byte>(anchor), tar_tool,
+        zstd_tool, filesystem, runner, io);
+    assert(!sel.has_value());
+    assert(sel.error().code == cap::core::ErrorCode::missing_resource);
+    assert(sel.error().message.find("no entry for pinned toolchain") !=
+           std::string::npos);
+  }
+  {
+    // wrong anchor -> integrity_failure; empty anchor -> invalid_input
+    const std::vector<std::byte> wrong(32, std::byte{0});
+    auto sel = cap::toolchain::provision_pinned(
+        archive.string(), (work / "store-prov3").string(), "gcc", "16.2.0",
+        "x86_64-linux-gnu", std::span<const std::byte>(wrong), tar_tool,
+        zstd_tool, filesystem, runner, io);
+    assert(!sel.has_value());
+    assert(sel.error().code == cap::core::ErrorCode::integrity_failure);
+    auto none = cap::toolchain::provision_pinned(
+        archive.string(), (work / "store-prov4").string(), "gcc", "16.2.0",
+        "x86_64-linux-gnu", std::span<const std::byte>{}, tar_tool, zstd_tool,
+        filesystem, runner, io);
+    assert(!none.has_value());
+    assert(none.error().code == cap::core::ErrorCode::invalid_input);
+  }
 
   // --- 6. wrong anchor -> integrity_failure; empty anchor -> invalid_input ---
   {

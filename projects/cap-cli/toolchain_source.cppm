@@ -21,6 +21,9 @@ export module cap.cli.toolchain_source;
 
 import cap.core.diagnostic;
 import cap.core.filesystem;
+import cap.core.process;
+import cap.toolchain.anchor;
+import cap.toolchain.provision;
 import cap.toolchain.store;
 
 export namespace cap::cli {
@@ -66,24 +69,30 @@ core::Result<ToolchainSource> resolve_toolchain_source(
     const core::IFileSystem &filesystem);
 
 /// Resolve a project's toolchain with pin-aware managed-store selection
-/// (M1). Precedence: explicit flags > committed pin (`cap-toolchain.toml`)
-/// via the managed store > `.cap/config.local.toml` > absent (callers
-/// enforce requirement via toolchain_not_configured).
+/// (M1) and M2 auto-provisioning. Precedence: explicit flags > committed
+/// pin (`cap-toolchain.toml`) via the managed store >
+/// `.cap/config.local.toml` > absent (callers enforce requirement via
+/// toolchain_not_configured).
 ///
 /// A present pin is authoritative over config: it resolves to the installed
-/// store toolchain matching its identity, or fails (`missing_resource` when
-/// not installed — auto-provision is M2; `invalid_input` when the store is
-/// ambiguous). There is no silent fallthrough to config or the system
-/// toolchain. The store root resolves from $CAP_TOOLCHAIN_STORE, else
-/// $HOME/.cap/toolchains (only consulted when a pin is present).
+/// store toolchain matching its identity. When the pin is not installed
+/// (`missing_resource`) and `CAP_TOOLCHAIN_ARCHIVE` names an archive
+/// source, the toolchain is auto-provisioned on demand (fetch + full
+/// signature/digest verification + install — identical lifecycle to
+/// `cap toolchain install`). Without an archive source: `missing_resource`
+/// with install guidance. There is no silent fallthrough to config or the
+/// system toolchain. The store root resolves from $CAP_TOOLCHAIN_STORE,
+/// else $HOME/.cap/toolchains (only consulted when a pin is present).
 /// @param[in] project_dir const std::string& — Discovered project/workspace
 ///        root (the directory holding cap.toml).
 /// @param[in] flag_cc, flag_cxx, flag_ar std::string_view — Explicit
 ///        overrides; empty when not given. A non-empty flag wins over the
 ///        pin and config.
 /// @param[in] filesystem const core::IFileSystem& — Adapter for the config/
-///        pin files and store manifests; must outlive the call.
+///        pin files, store manifests and archive; must outlive the call.
 /// @param[in] io const cap::toolchain::IStoreIo& — Store directory seam.
+/// @param[in] runner const core::IProcessRunner& — Extraction seam for
+///        auto-provisioning.
 /// @return core::Result<ToolchainSource> — The resolved tools (and pin
 ///         identity), or a diagnostic. Tools absent from every source are
 ///         nullopt (callers decide requirement).
@@ -92,7 +101,7 @@ core::Result<ToolchainSource> resolve_project_toolchain(
     const std::string &project_dir, std::string_view flag_cc,
     std::string_view flag_cxx, std::string_view flag_ar,
     const core::IFileSystem &filesystem,
-    const cap::toolchain::IStoreIo &io);
+    const cap::toolchain::IStoreIo &io, const core::IProcessRunner &runner);
 
 /// Diagnostic for a tool that is neither flagged nor configured.
 /// @param[in] tool std::string_view — Tool name: "cc", "cxx" or "ar".
@@ -307,7 +316,7 @@ core::Result<ToolchainSource> resolve_project_toolchain(
     const std::string &project_dir, std::string_view flag_cc,
     std::string_view flag_cxx, std::string_view flag_ar,
     const core::IFileSystem &filesystem,
-    const cap::toolchain::IStoreIo &io) {
+    const cap::toolchain::IStoreIo &io, const core::IProcessRunner &runner) {
   // Config-only resolution + pin identity (flags are reapplied last).
   auto src = resolve_toolchain_source(project_dir, "", "", "", filesystem);
   if (!src)
@@ -323,8 +332,22 @@ core::Result<ToolchainSource> resolve_project_toolchain(
     auto selected = cap::toolchain::select_installed_toolchain(
         *store_root, *src->pin_family, *src->pin_version, *src->pin_target,
         filesystem, io);
-    if (!selected)
-      return std::unexpected(selected.error());
+    if (!selected) {
+      // M2 auto-provisioning: a missing pin triggers an on-demand fetch
+      // when an archive source is configured. A corrupted/ambiguous store
+      // (integrity_failure / invalid_input) is NOT auto-fixed — surface it.
+      const char *archive_env = std::getenv("CAP_TOOLCHAIN_ARCHIVE");
+      if (archive_env == nullptr || *archive_env == '\0' ||
+          selected.error().code != core::ErrorCode::missing_resource)
+        return std::unexpected(selected.error());
+      auto provisioned = cap::toolchain::provision_pinned(
+          archive_env, *store_root, *src->pin_family, *src->pin_version,
+          *src->pin_target, cap::toolchain::embedded_anchor(), "/usr/bin/tar",
+          "/usr/bin/zstd", filesystem, runner, io);
+      if (!provisioned)
+        return std::unexpected(provisioned.error());
+      selected = std::move(provisioned);
+    }
     src->cc = selected->cc;
     src->cxx = selected->cxx;
     src->ar = selected->ar;
