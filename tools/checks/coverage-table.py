@@ -33,6 +33,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent.parent
 TEST_MODULES = REPO / ".bootstrap/test/modules"
 GCC_NORMAL = REPO / ".bootstrap/modules/gcc-normal"
+# Per-binary coverage corpus root (coverage-corpus target): when set, each
+# module's candidates are every .gcda under this tree matching its object
+# name — one per test binary that linked it — instead of the single shared
+# build-directory .gcda (whose libgcov merge silently drops per-binary
+# contributions).
+_GCOV_ROOT: Path | None = None
+_GCOV_INDEX: dict[str, list[Path]] = {}
 
 LINE_RE = re.compile(r"^\s*(-|=====|\$\$\$\$\$|\d+\*?|\#+):\s*(\d+):(.*)$")
 BRANCH_TAKEN_RE = re.compile(r"^branch\s+(\d+)\s+taken\s+(\d+)")
@@ -131,6 +138,17 @@ def parse_gcov(path: Path):
     )
 
 
+def gcda_index() -> dict[str, list[Path]]:
+    """Lazily index every .gcda under _GCOV_ROOT by basename."""
+    global _GCOV_INDEX
+    if not _GCOV_INDEX and _GCOV_ROOT is not None:
+        index: dict[str, list[Path]] = {}
+        for path in _GCOV_ROOT.rglob("*.gcda"):
+            index.setdefault(path.name, []).append(path)
+        _GCOV_INDEX = index
+    return _GCOV_INDEX
+
+
 def gcda_candidates(module: Path) -> list[Path]:
     """The instrumented .gcda files that can exercise one module."""
     rel = module.relative_to(REPO)  # projects/<name>/<file>.cppm
@@ -139,6 +157,12 @@ def gcda_candidates(module: Path) -> list[Path]:
     flat = TEST_MODULES / (
         str(rel.with_suffix("")).removeprefix("projects/").replace("/", "__") + ".gcda"
     )
+    if _GCOV_ROOT is not None:
+        names = [flat.name]
+        if rel.parts[0] == "cap-core":
+            names.append(rel.stem + ".gcda")
+        index = gcda_index()
+        return sorted(path for name in names for path in index.get(name, []))
     candidates = [flat]
     if rel.parts[0] == "cap-core":
         candidates.append(GCC_NORMAL / (rel.stem + ".gcda"))
@@ -285,7 +309,18 @@ def main() -> int:
         help="list uncovered line numbers and branch edges per module "
         "(the lift target list) instead of the coverage table",
     )
+    parser.add_argument(
+        "--gcda-root",
+        type=Path,
+        default=None,
+        help="per-binary coverage corpus root (make coverage-corpus): union "
+        "every .gcda under this tree per module instead of the shared "
+        "build-directory .gcda files",
+    )
     args = parser.parse_args()
+    global _GCOV_ROOT
+    if args.gcda_root is not None:
+        _GCOV_ROOT = args.gcda_root.resolve()
     # Resolve to absolute so relative module arguments work with
     # module.relative_to(REPO) below.
     modules = [Path(m).resolve() for m in args.modules]
