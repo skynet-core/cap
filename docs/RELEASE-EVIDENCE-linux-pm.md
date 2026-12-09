@@ -107,8 +107,24 @@ fixtures 1–7 coverage). Local gate per owner direction (CI disabled
 recorded in commit bodies); memory orderings documented per source
 (scheduler contract); TSan stress green (`make test-stress-tsan`,
 commit `7336099`: 50-member generated graph, cancellation, TSan-instrumented
-full module set, zero reports). **Pending:** perf/futex-contention profile
-evidence on hot paths (part of the profile archive step).
+full module set, zero reports).
+
+Profile evidence (2026-12-09, recorded):
+- `make profile` archives gprof reports: core
+  (`.bootstrap/profile/core/gprof-core.txt` — hot path `Digest::from_bytes`)
+  and parser
+  (`.bootstrap/bench/parser/gprof-parser.txt` — hot path
+  `parse_manifest`, 60000 calls). Regenerate with `make profile`.
+- Futex contention: `perf` syscall tracepoints are unavailable on this
+  host (perf_event_paranoid=2, no tracefs syscall events) — recorded as
+  a host limitation, not a pass. `strace -c -e trace=futex` over the
+  full scheduler benchmark (4 scenarios incl. the 10k-node scale, ~60k
+  admissions, 6 runs) measured **39 total futex calls** (26 EAGAIN —
+  wake-without-waiter; 0.0012s total): thread-lifecycle noise only, the
+  admit/reap hot paths issue no futexes. The same run's medians sit
+  within noise of the recorded `dc52af3`/`924ccac` baselines
+  (serial 33.06 vs 32.94ms, parallel 8.33 vs 8.30, throughput 8.76 vs
+  8.57, 10k 1322 vs 1315).
 
 ## 9. Acceptance fixtures 1–7 end-to-end
 
@@ -131,9 +147,11 @@ process-tree termination, p99/throughput recorded).
 - Benchmarks recorded: scheduler (`dc52af3`, 10k-node scale `924ccac`),
   core digest/process + parser baselines (`bdd58cf`); budget checks
   (median <=3%, p99 <=10%, memory <=5%) verified for the scheduler against
-  `dc52af3` (−0.2…−1.7%, inside budget) at `924ccac`.
-- **Pending:** profile archive (`make profile` gprof outputs) + perf
-  futex evidence.
+  `dc52af3` (−0.2…−1.7%, inside budget) at `924ccac`; the strace-profile
+  run (item 8) re-confirms the medians within noise.
+- Profile archive: done 2026-12-09 — `make profile` gprof reports for
+  core + parser (paths and hot paths in item 8); futex evidence via
+  strace (perf tracepoints host-limited, recorded).
 
 ## 11. compile_commands.json + clangd smoke
 
