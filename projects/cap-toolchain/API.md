@@ -12,15 +12,44 @@ The named module `cap.toolchain.host` exports owned `HostTools { c_compiler, cpp
 
 `cap.toolchain.host` also exports `resolve_system_libraries(const HostToolchain&, const std::vector<std::string>&, const cap::core::IProcessRunner&) -> cap::core::Result<std::vector<std::string>>`. The caller supplies a verified host toolchain and trusted C++ driver. Results own their ordered paths. The function has no shared state; concurrent use requires a thread-safe runner. Calls are bounded to 10 seconds each, without cancellation. Invalid input, unsupported target, process errors, malformed output and missing libraries return diagnostics. It does not check file contents; GCC may return a linker script. See `tests/system_libraries_test.cpp`; no persistent format or hot-path performance guarantee is introduced.
 
-| Type | Kind | Planned methods / fields |
-|---|---|---|
-| `ToolchainCatalog` | interface | `query(host,target,requirements)->Releases` |
-| `ToolchainResolver` | service | `resolve(request)->Result<ToolchainIdentity>` |
-| `ToolchainInstaller` | service | `install(identity)->Result<InstalledToolchain>` |
-| `ToolchainStore` | service | `get(digest), activate(digest), gc()` |
-| `CapabilityProbe` | interface | `probe(compiler,target)->Capabilities` |
-| `CompilerBackend` | interface | `compile(request), link(request), scan_modules(request)` |
-| `TargetDescriptor` | value | `triple, sysroot, abi, runtimes, capabilities` |
+| Type | Kind | Planned methods / fields | Milestone |
+|---|---|---|---|
+| `ToolchainCatalog` | interface | `query(host,target,requirements)->Releases` | M1 |
+| `ToolchainResolver` | service | `resolve(request)->Result<ToolchainIdentity>` | M2 |
+| `ToolchainInstaller` | service | `install(identity)->Result<InstalledToolchain>` | M0 (subset) |
+| `ToolchainStore` | service | `get(digest), activate(digest), gc()` | M0 (get/install), M2 (gc/activate) |
+| `CapabilityProbe` | interface | `probe(compiler,target)->Capabilities` | M3 |
+| `CompilerBackend` | interface | `compile(request), link(request), scan_modules(request)` | later |
+| `TargetDescriptor` | value | `triple, sysroot, abi, runtimes, capabilities` | M3 |
+
+## M0 freeze (2026-12-09, T01)
+
+The M0 lifecycle contracts are frozen in `CONTRACTS.md` ("M0 managed
+toolchain bundle lifecycle"): identity grammar, deterministic bundle
+archive rules (no symlinks; sorted; normalized headers), `manifest.toml`
+schema (`manifest-version = 1`, `[toolchain]`/`[source]`/`[components]`),
+signed catalog (`catalog-version = 1`, ed25519 minisign-format signature
+over exact bytes, embedded trust anchor), strict verification order
+(signature → digest → safe extraction → components), immutable
+content-addressed store with atomic staging, local-folder archive adapter,
+pin-based selection, and the six-class error taxonomy. M0 surface
+(concrete operations, injected IO throughout):
+
+- `parse_bundle_manifest(bytes, source) -> Result<BundleManifest>` — pure
+  parse + grammar validation.
+- `verify_bundle_archive(entries, root) -> Status` — archive entry rules
+  (zip-slip, symlinks, absolute paths, layout, component digests).
+- `parse_catalog(bytes) -> Result<Catalog>` +
+  `verify_catalog_signature(bytes, signature_file, anchor) -> Status`.
+- `install_verified_bundle(archive, digest, store_fs) -> Result<InstalledToolchain>`
+  — stage, validate, atomic rename; de-duplicated by digest.
+- `IToolchainArchive` adapter (`fetch_catalog`, `fetch_bundle`) with a
+  local-folder implementation; remote later, no client change.
+- `select_toolchain(pin, configured_default, store) -> Result<ToolchainIdentity>`
+  — M0 errors `missing_resource` when not installed (auto-provision M2).
+
+Planned-type milestone tags above reflect this split; entries not tagged
+M0 are not implemented and must not be treated as available.
 
 ## Interface and lifecycle contract
 

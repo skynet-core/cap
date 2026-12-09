@@ -1,6 +1,12 @@
 # Task backlog — cap-toolchain
 
 - [ ] T01: Freeze API and error contract; create contract fixtures.
+  - 2026-12-09: contracts frozen (CONTRACTS.md "M0 managed toolchain
+    bundle lifecycle", API.md "M0 freeze"; ADR-0028 open questions 1/2/4
+    resolved by owner). Fixture *inventory* frozen; golden fixture *bytes*
+    are blocked on T02 tooling by design (the deterministic packer/signer
+    and the ed25519 verifier they exercise do not exist yet) — recorded,
+    not skipped. T01 closes when goldens are committed with T02.
 - [ ] T02: Implement minimal vertical slice with C++26 and injected IO.
 - [ ] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
 - [ ] T04: Add cross-module integration and regression fixtures.

@@ -3,6 +3,156 @@
 ## Public boundary
 Responsibility: Managed compiler and SDK lifecycle. Define narrow request/result interfaces in `include/cap/toolchain/`. Interfaces are specifications, not compiled headers yet.
 
+### M0 managed toolchain bundle lifecycle (frozen 2026-12-09, T01)
+Normative basis: ADR-0028 (frozen architecture) + owner decisions recorded
+there 2026-12-09 (GCC first; upstream GCC tarball + commit pin, stable
+releases only; dev local ed25519 keypair with the public key embedded in
+cap, private key to GitHub CI secrets before the first public release).
+M0 proves one bootstrap toolchain end to end: source build → pack → sign →
+local-folder fetch → verify → immutable install → probe via
+`cap.toolchain.host`. The system toolchain is used ONLY by the dev
+source-build pipeline, never for user projects.
+
+#### M0 identity
+A toolchain identity is `(family, version, target)`. The canonical id is
+`family-version-target` (e.g. `gcc-16.2.1-x86_64-linux-gnu`). Validation at
+every boundary: `family` matches `[a-z][a-z0-9_-]*`; `version` is one or
+more dot-separated decimal components; `target` is exactly
+`x86_64-linux-gnu` or `x86_64-pc-linux-gnu` (the host probe's accepted
+triples; cross targets are M3). Violations are `invalid_input`.
+
+#### M0 bundle archive
+A bundle is a deterministic `.tar.zst` archive with the fixed layout
+`bin/cc`, `bin/cxx`, `bin/ar`, `lib/`, `include/`, `manifest.toml`
+(`lib/` and `include/` may be empty but must be present). Frozen archive
+rules, enforced on both pack and extract:
+
+- Entries are sorted by path; tar header `mtime`, `uid`, `gid`, `uname`,
+  `gname` are normalized to zero; modes are fixed (executables `0755`,
+  everything else `0644`, directories `0755`).
+- **No symlinks at all** (M0 tightening of ADR-0028's escape rule: any
+  symlink entry is rejected, simplifying determinism and safety).
+- Entry paths are relative, NUL-free, contain no `..` component and are
+  not absolute; after normalization every entry must resolve inside the
+  install root (zip-slip rule).
+- The bundle digest is the SHA-256 (64-char lowercase hex) of the exact
+  archive bytes; it content-addresses the bundle everywhere (catalog,
+  store, diagnostics).
+
+#### M0 bundle manifest (`manifest.toml`, inside the archive)
+```toml
+manifest-version = 1
+
+[toolchain]
+family  = "gcc"
+version = "16.2.1"
+target  = "x86_64-linux-gnu"
+
+[source]
+upstream-url    = "https://ftp.gnu.org/gnu/gcc/gcc-16.2.1/gcc-16.2.1.tar.xz"
+upstream-commit = "<40-char lowercase hex of the release tag commit>"
+
+[components]
+cc  = "<64-char lowercase hex sha256 of bin/cc>"
+cxx = "<64-char lowercase hex sha256 of bin/cxx>"
+ar  = "<64-char lowercase hex sha256 of bin/ar>"
+```
+`manifest-version` MUST be exactly `1` (any other value:
+`unsupported_capability`; migrations require an ADR + golden fixture).
+All three components MUST exist as regular files and their digests MUST
+match `[components]` (mismatch: `integrity_failure`). `upstream-url` MUST
+be an `https://` URL of an official upstream stable release;
+`upstream-commit` MUST be 40-char lowercase hex.
+
+#### M0 signed catalog
+`catalog.toml` (versioned TOML) lists bundles:
+```toml
+catalog-version = 1
+
+[[toolchain]]
+id      = "gcc-16.2.1-x86_64-linux-gnu"
+family  = "gcc"
+version = "16.2.1"
+target  = "x86_64-linux-gnu"
+sha256  = "<64-char lowercase hex bundle digest>"
+size    = <exact archive byte count>
+path    = "gcc-16.2.1-x86_64-linux-gnu.tar.zst"
+```
+Validation: `catalog-version` exactly `1`; unique `id`s; every field
+present and grammar-conforming; `size` a positive integer; `path`
+relative, NUL-free, no `..`, resolving inside the archive root. The
+catalog is signed **ed25519 in minisign format**: a companion
+`catalog.toml.minisig` with exactly two lines — an untrusted comment and a
+base64 payload decoding to 72 bytes (64-byte signature + 8-byte key id) —
+covering the exact `catalog.toml` bytes. cap verifies with its embedded
+trust anchor (M0: the dev public key); the file's key id MUST equal the
+embedded key's id. Any signature or key-id failure: `integrity_failure`.
+
+#### M0 verification order (strict, frozen)
+**Catalog signature → catalog parse/validate → per-bundle archive SHA-256
+vs catalog `sha256`/`size` → safe extraction (archive rules) → component
+digests → install.** Any failure aborts the whole operation with the mapped
+diagnostic; no partial state is ever published. There is no mode that
+skips a step.
+
+#### M0 store
+Verified bundles install to an immutable content-addressed store at
+`~/.cap/toolchains/<64-hex-digest>/` (location configurable). Install:
+extract to a sibling staging directory (`.staging-<random>` on the same
+filesystem), run manifest + component validation, then atomically rename to
+`<digest>/`. An existing `<digest>/` is reused (de-duplicated by digest;
+atomic rename makes partial states impossible). Uninstall removes by
+digest. **There is no PATH fallback, ever**: cap uses a toolchain only if
+it is verified in the store; absence is a `missing_resource` diagnostic.
+
+#### M0 archive source
+M0 sources are a local folder (plain path or `file://` URL; config or
+flag). Access goes through an injected archive adapter (fetch catalog,
+fetch bundle by catalog entry); the identical pipeline runs unchanged when
+the same format is later served from the remote archive (no client change).
+Missing/unreachable resources yield `missing_resource`/`transient_io`
+diagnostics — never a silent fallthrough to the system toolchain.
+
+#### M0 selection
+The per-project pin is `cap-toolchain.toml` `[toolchain]`
+(family/version/target; parsed and validated by `cap.cli.toolchain_source`
+since cargo-UX #3). M0 resolves the pin against the store: installed →
+use; not installed → `missing_resource` (auto-provisioning is M2). With no
+pin, a configured default is used; with neither, an error.
+
+#### M0 error contract
+Every operation returns `core::Result<T>` or a structured diagnostic; the
+failure taxonomy is frozen: `invalid_input` (grammar/layout/schema
+violations, non-absolute paths), `missing_resource` (absent catalog/
+bundle/store entry/uninstalled pin), `unsupported_capability` (unknown
+family, mismatched target, foreign manifest/catalog version),
+`integrity_failure` (bad catalog signature or key id, archive/bundle/
+component digest or size mismatch, zip-slip, absolute/`..`/symlink entry),
+`cancellation` (stop token during fetch/extract/install), `transient_io`
+(read/write/stage/rename failure, unreachable source). Diagnostics carry
+the failing path/digest context; causal chains preserve the verification
+step that failed.
+
+#### M0 contract fixtures (golden, frozen inventory)
+Valid bundle + catalog + signature (happy path); tampered bundle (digest
+mismatch); tampered catalog (signature/key-id failure); zip-slip entry
+(`../x`); absolute-path entry; symlink entry; foreign `manifest-version`
+(`2`); component digest mismatch; missing catalog; truncated archive;
+interrupted install (staging cleaned, no partial `<digest>/`); concurrent
+installs (one winner, no partial state); offline source. Golden bytes are
+generated by the frozen deterministic packer/signer and committed with
+T02 (the verifier they exercise does not exist yet — fixture generation
+is blocked on it by design, not skipped).
+
+#### M0 dev source-build pipeline (producer side)
+Fetch the pinned upstream stable tarball (URL + commit recorded in the
+bundle manifest; tarball checksum verified before unpacking) → configure
+and **build from source**, bootstrapped by the system toolchain (the only
+place it is used) → assemble the bundle layout → pack deterministically →
+sign the catalog with the dev key → place catalog + bundle in the local
+archive folder. M0 delivers ONE bootstrap toolchain (GCC, host target)
+through this pipeline.
+
 ### M1 local host probe (`cap.toolchain.host`)
 `HostTools` owns absolute executable paths for C compiler, C++ compiler, and archiver. `HostToolchain` owns those tools and their verified common host triple. `probe_host_toolchain(tools, runner)` is pure orchestration over an injected `cap::core::IProcessRunner`: direct argv only, empty environment allowlist, bounded 10-second invocations, no filesystem mutation/network/PATH lookup/install. It queries both GCC drivers with `-dumpmachine`, requiring exactly one newline-terminated line equal to `x86_64-linux-gnu` or `x86_64-pc-linux-gnu` and equal between drivers. It validates tool paths as absolute and NUL-free. The archiver is checked using `--version` (success status and nonempty output); GNU ar wrapper dependencies are outside this probe. Failures return structured diagnostics with tool/operation context. This is host identification only, not cross-compilation, authenticity, SDK resolution, or an action environment contract.
 
