@@ -20,6 +20,39 @@ cap::core::StopToken g_stop;
 /// @param[in] int — Signal number, unused.
 /// @return void — No value.
 void request_stop(int) noexcept { g_stop.request_stop(); }
+
+/// Global usage text printed by `cap --help`, `cap -h` and `cap help`
+/// (cargo-UX #1). Lists every command and its supported options; build's
+/// own detailed help remains `cap build --help`.
+const char *const kCapUsage =
+    "cap — CAP package manager and build engine (Linux x86-64)\n"
+    "\n"
+    "Usage: cap <command> [options]\n"
+    "\n"
+    "Commands:\n"
+    "  build    Resolve, fetch, lock and build targets; emit compile_commands.json\n"
+    "  test     Discover, build and run *_test.cpp targets\n"
+    "  install  Build, then publish the binaries to an install root\n"
+    "  new      Create a new project directory (cap.toml + starter sources)\n"
+    "  init     Scaffold a project into an existing directory\n"
+    "\n"
+    "cap build options:\n"
+    "  --cc PATH --cxx PATH --ar PATH       Toolchain executables (required)\n"
+    "  --manifest-path PATH                 cap.toml or the project directory\n"
+    "  --build-root PATH                    Build directory (default .cap/build)\n"
+    "  --workspace                          Build every workspace member\n"
+    "  --package NAME                       Build one workspace member\n"
+    "  --bin NAME                           Build one binary target\n"
+    "  --lib                                Build the static-library target\n"
+    "  --git PATH                           Git executable (git dependencies)\n"
+    "  --curl PATH                          curl executable (downloads)\n"
+    "  --registry-index PATH                Registry index (registry dependencies)\n"
+    "  --help                               Build-command help\n"
+    "\n"
+    "cap test options:    --cxx PATH (absolute) [--manifest-path PATH]\n"
+    "cap install options: --standalone [--root DIR], plus the build options above\n"
+    "cap new options:     [--binary | --library] NAME   (library is the default)\n"
+    "cap init options:    [--binary | --library] [DIR]  (library is the default)\n";
 } // namespace
 
 /// Dispatch the build, test or install command and render help, paths or
@@ -31,6 +64,12 @@ void request_stop(int) noexcept { g_stop.request_stop(); }
 /// @throws std::bad_alloc If constructing argument views or results fails.
 /// @throws std::exception If a dependency throws an untranslated exception.
 int main(int argc, char **argv) {
+  if (argc >= 2 && (std::string_view(argv[1]) == "--help" ||
+                    std::string_view(argv[1]) == "-h" ||
+                    std::string_view(argv[1]) == "help")) {
+    std::cout << kCapUsage;
+    return 0;
+  }
   if (argc >= 2 && std::string_view(argv[1]) == "test") {
     std::vector<std::string_view> args;
     for (int i = 2; i < argc; ++i)
@@ -88,7 +127,8 @@ int main(int argc, char **argv) {
   if (argc < 2 || std::string_view(argv[1]) != "build") {
     cap::core::Diagnostic error;
     error.code = cap::core::ErrorCode::invalid_input;
-    error.message = "expected build, test or install command";
+    error.message =
+        "expected build, test, install, new or init command; try 'cap --help'";
     std::cerr << error.format() << '\n';
     return 1;
   }
