@@ -68,7 +68,14 @@ int main(int argc, char **argv) {
                                      "/x: a\r\n",
                                      "/x: a\n\n",
                                      "/x a\n",
-                                     "/x: \x01\n"}) {
+                                     "/x: \x01\n",
+                                     // G5 lift corners: a lone '$' before
+                                     // the newline, an escaped-backslash run
+                                     // ending at the newline, and a bare
+                                     // newline report (empty target).
+                                     "/x: a$\n",
+                                     "/x: a\\\\\n",
+                                     "\n"}) {
     const auto result = parse_gcc_depfile(bad, "/x");
     assert(!result);
     assert(result.error().code == cap::core::ErrorCode::invalid_input);
@@ -82,6 +89,17 @@ int main(int argc, char **argv) {
   const auto ambiguous = parse_gcc_depfile("/x: trailing\\ next.h\n", "/x");
   assert(ambiguous &&
          *ambiguous == std::vector<std::string>{"trailing next.h"});
+
+  // G5 lift valid corners: the '$' escape, tab separation, and doubled
+  // spaces after the colon.
+  {
+    const auto dollars = parse_gcc_depfile("/x: a$$b\n", "/x");
+    assert(dollars && *dollars == std::vector<std::string>{"a$b"});
+    const auto tabs = parse_gcc_depfile("/x: a\tb\n", "/x");
+    assert(tabs && *tabs == std::vector<std::string>{"a", "b"});
+    const auto spaces = parse_gcc_depfile("/x:  a\n", "/x");
+    assert(spaces && *spaces == std::vector<std::string>{"a"});
+  }
 
   // Real-GCC report: tricky local header names (space, backslash,
   // hash, dollar) round-trip through 'g++ -MD' and decode back to the

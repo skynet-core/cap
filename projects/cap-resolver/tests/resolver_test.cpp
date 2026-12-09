@@ -424,6 +424,71 @@ int main() {
     }
   }
 
+  // G5 coverage lift: the comparison directions, validation branches and
+  // character classes the suite had not reached — best-match selection
+  // over non-ascending candidates, precedence comparisons in both
+  // orders, "*" against a pre-release candidate (Any matches release
+  // versions only), the empty-requirement default, git field validation,
+  // identifier character classes, and requirement trimming.
+  {
+    const std::vector<std::string> members = {"app", "lib"};
+    // Non-ascending candidates: `>` takes its false direction and the
+    // best re-selection stays.
+    const std::vector<Candidate> unordered = {cand("regdep", ver("1.2.0")),
+                                              cand("regdep", ver("1.0.0")),
+                                              cand("regdep", ver("1.1.0"))};
+    const std::vector<Dependency> caret_deps = {reg_dep("regdep", "ex",
+                                                        "^1.0.0")};
+    auto out = resolve(caret_deps, members, unordered);
+    assert(out && out->size() == 1);
+    if (out && out->size() == 1)
+      assert(out->front().version->to_string() == "1.2.0");
+    // Precedence comparisons in both orders.
+    assert(ver("1.0.0") > ver("1.0.0-alpha"));
+    assert(ver("1.0.0-alpha") < ver("1.0.0"));
+    assert(ver("1.0.0-alpha.1") > ver("1.0.0-alpha"));
+    assert(ver("1.0.0-alpha") < ver("1.0.0-alpha.1"));
+    assert(ver("1.0.0-alpha") < ver("1.0.0-beta"));
+    assert(ver("1.2.0") > ver("1.0.0"));
+    // Numeric pre-release identifiers compare numerically (2 < 11).
+    assert(ver("1.0.0-beta.2") < ver("1.0.0-beta.11"));
+    // "*" matches release versions only: a pre-release candidate yields
+    // no match.
+    const std::vector<Candidate> pre = {cand("regdep", ver("1.0.0-alpha"))};
+    const std::vector<Dependency> any_deps = {reg_dep("regdep", "ex", "*")};
+    expect_invalid(resolve(any_deps, members, pre),
+                   "any against pre-release");
+    // An empty requirement defaults to "*".
+    const std::vector<Dependency> empty_req = {reg_dep("regdep", "ex", "")};
+    const std::vector<Candidate> one_plain = {cand("regdep", ver("1.0.0"))};
+    out = resolve(empty_req, members, one_plain);
+    assert(out && out->size() == 1);
+    if (out && out->size() == 1)
+      assert(out->front().version->to_string() == "1.0.0");
+    // Git dependencies without url or rev fail.
+    const std::vector<Dependency> git_no_url = {git_dep("g", "", "v1")};
+    const std::vector<Dependency> git_no_rev = {
+        git_dep("g", "https://x", "")};
+    const std::vector<Candidate> no_cands{};
+    expect_invalid(resolve(git_no_url, members, no_cands), "git without url");
+    expect_invalid(resolve(git_no_rev, members, no_cands), "git without rev");
+    // Identifier character classes: uppercase, numeric and dotted
+    // pre-release identifiers, mixed-case build.
+    assert(Version::parse("1.0.0-ALPHA"));
+    assert(Version::parse("1.0.0-1"));
+    assert(Version::parse("1.0.0-0.3.5"));
+    assert(Version::parse("1.0.0+aB7"));
+    // A non-digit core component is invalid.
+    assert(!Version::parse("1.a.3"));
+    // Requirement trimming: tabs and spaces around tokens and commas
+    // (req aborts on failure).
+    req("\t^1.0.0\t");
+    req(" ^1.0.0 ");
+    req("^1.0.0, ^2.0.0");
+    req(">=1.0.0");
+    req("<=1.0.0");
+  }
+
   std::printf("cap-resolver: all checks passed\n");
   return 0;
 }

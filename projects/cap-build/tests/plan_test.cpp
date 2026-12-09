@@ -206,6 +206,22 @@ int main() {
         BuildPlan::create({make_node({"/build/a.o"}),
                            make_node({"/build/a.o"})}),
         "duplicate output");
+    // G5 coverage lift: the remaining absolute()/output_path() rejection
+    // directions — an empty output spelling, the root-only output, a
+    // doubled separator (empty component), and a NUL-bearing input.
+    PlanNode empty_output = make_node({"/build/a.o"});
+    empty_output.action.outputs = {"/build/a.o", ""};
+    expect_invalid(BuildPlan::create({empty_output}), "empty output");
+    PlanNode root_output = make_node({"/build/a.o"});
+    root_output.action.outputs = {"/build/a.o", "/"};
+    expect_invalid(BuildPlan::create({root_output}), "root-only output");
+    PlanNode doubled_separator = make_node({"/build/a.o"});
+    doubled_separator.action.outputs = {"/build/a.o", "/a//b"};
+    expect_invalid(BuildPlan::create({doubled_separator}),
+                   "empty path component");
+    PlanNode nul_input = make_node({"/build/a.o"});
+    nul_input.action.inputs = {std::string("/x\0y", 4)};
+    expect_invalid(BuildPlan::create({nul_input}), "NUL-bearing input");
   }
 
   // Invalid predecessors: out of range, self, repeated.

@@ -543,6 +543,33 @@ int main() {
     }
   }
 
+  // G5 coverage lift: the path/name grammar validators had no in-suite
+  // rejection coverage — out-of-range version byte, oversized path
+  // component, out-of-range component byte, oversized path — plus a
+  // non-initial underscore name (valid; the name grammar's true
+  // direction was untested).
+  {
+    expect_invalid(render_local_lock(zero, std::nullopt,
+                                     std::to_array({pkg("v", std::string("1\x7f", 2), "m/v")})),
+                   "version byte above printable ASCII");
+    expect_invalid(render_local_lock(zero, std::nullopt,
+                                     std::to_array({pkg("c", "1", "m/" + std::string(256, 'a'))})),
+                   "path component over 255 bytes");
+    expect_invalid(render_local_lock(zero, std::nullopt,
+                                     std::to_array({pkg("c2", "1", std::string("m/a\x7f" "b"))})),
+                   "component byte above 0x7e");
+    expect_invalid(render_local_lock(zero, std::nullopt,
+                                     std::to_array({pkg("p", "1", std::string(4096, 'a'))})),
+                   "path over 4095 bytes");
+    // A non-initial underscore is valid: the name grammar's true
+    // direction renders.
+    auto underscore = render_local_lock(zero, std::nullopt,
+                                        std::to_array({pkg("my_pkg", "1", "m/my_pkg")}));
+    assert(underscore);
+    if (underscore)
+      assert(underscore->find("my_pkg") != std::string::npos);
+  }
+
   std::printf("cap-lock local writer: all checks passed\n");
   return 0;
 }
