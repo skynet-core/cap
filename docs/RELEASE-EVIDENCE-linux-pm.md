@@ -162,8 +162,12 @@ process-tree termination, p99/throughput recorded).
   carry to the candidate. Host deviation recorded: the Makefile pin
   `/home/linuxbrew/.linuxbrew/bin/clang++` does not exist on this host;
   the run used the system `/usr/bin/clang++` 23.1.5 via a command-line
-  override (`make sanitize CLANG=/usr/bin/clang++`). The pin should be
-  re-pointed or the override adopted at freeze.
+  override. The Makefile pins have since been re-pointed at the host
+  toolchain (`CLANG=/usr/bin/clang++`, `CXX=/usr/bin/g++`,
+  `CC=/usr/bin/gcc` — GCC 16.2.1, the compiler this candidate was verified
+  with), so build, coverage and sanitizer jobs use it by default with no
+  command-line overrides; a stable `make cap` target now produces
+  `.bootstrap/bin/cap` in one command (Boost pin still explicit per policy).
 - TSan: two jobs — cap-core suites (5 concurrency tests via
   `make sanitize`; digest/primitives excluded as single-threaded,
   process_test excluded for uninstrumented children — scope printed by

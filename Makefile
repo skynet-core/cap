@@ -2,11 +2,14 @@
 # Requires git, POSIX shell, a C++26-capable C++ compiler, and GNU Make.
 # v1.4: every Boost build requires explicit verified BOOST_VERSION and full BOOST_COMMIT.
 SHELL := /bin/sh
-# Pinned system compiler for this host: Homebrew GCC 16 (C++26).
-# Plain assignment so environment CXX cannot silently switch the toolchain;
-# override explicitly on the make command line for other hosts.
-CXX = /home/linuxbrew/.linuxbrew/bin/g++-16
-CC = /home/linuxbrew/.linuxbrew/bin/gcc-16
+# Pinned system compiler. The verified reference toolchain is Homebrew GCC 16
+# (g++-16/gcc-16); this host has no brew install, so the pins point at the
+# system GCC 16 toolchain the release is verified with (recorded deviation:
+# /usr/bin/g++ GCC 16.2.1 on CachyOS). Plain assignment so environment CXX
+# cannot silently switch the toolchain; override on the make command line for
+# other hosts (CXX=/path/to/g++ make ...).
+CXX = /usr/bin/g++
+CC = /usr/bin/gcc
 # Boost.Build ignores CC/CXX env vars for toolset selection (it searches PATH
 # for g++); pin it explicitly via user-config.jam + BOOST_BUILD_USER_CONFIG.
 # Recursive assignment: BOOTSTRAP_ROOT is defined later in the file.
@@ -14,8 +17,10 @@ BOOST_USER_CONFIG = $(BOOTSTRAP_ROOT)/user-config.jam
 export BOOST_BUILD_USER_CONFIG = $(BOOST_USER_CONFIG)
 export CC CXX
 # Second pinned toolchain for sanitizer jobs only (docs/QUALITY.md mandates
-# Clang configurations); g++-16 stays the build and coverage compiler.
-CLANG = /home/linuxbrew/.linuxbrew/bin/clang++
+# Clang configurations); the GCC pins above stay the build/coverage compiler.
+# Deviation recorded: brew clang is absent on this host, pinned to the system
+# clang used for the sanitizer matrix (/usr/bin/clang++ 23.1.5).
+CLANG = /usr/bin/clang++
 # Coverage tooling: gcovr (pinned local venv install). lcov 2.6's perl
 # dependency chain (DateTime -> namespace::autoclean -> Variable::Magic XS)
 # cannot be installed host-portably without system packages; gcovr reads the
@@ -69,9 +74,9 @@ reflection-probe: prerequisites
 	@'$(BOOTSTRAP_ROOT)/probes/reflection-probe'
 	@printf 'reflection-probe: pinned compiler supports C++26 reflection (^^T syntax, -freflection)\n'
 
-.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage coverage-corpus test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
+.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host core-test sanitize core-coverage coverage-corpus test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
 help:
-	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
+	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:
 	@command -v $(GIT) >/dev/null || { echo 'ERROR: git is required' >&2; exit 1; }
 	@command -v $(CXX) >/dev/null || { echo 'ERROR: C++ compiler is required' >&2; exit 1; }
@@ -161,6 +166,18 @@ bootstrap-dev:
 	  $(CXX) -fmodules main.o "$$@" "$$boost_prefix/lib/libboost_json.a" -o cap; \
 	  ./cap build --help >/dev/null; \
 	  printf 'development cap: %s/cap\n' "$$dir"
+
+# Build the development cap CLI and leave a copy at a stable path
+# (.bootstrap/bin/cap). Reuses bootstrap-dev (no duplicated module loop);
+# requires the explicit Boost pin per BOOST-POLICY (BOOST_VERSION/BOOST_COMMIT).
+cap: bootstrap-dev
+	@set -eu; \
+	  dev_cap=$$(ls -1dt '$(BOOTSTRAP_ROOT)'/dev/run.*/cap 2>/dev/null | head -1); \
+	  test -n "$$dev_cap" && test -x "$$dev_cap" || { echo 'ERROR: bootstrap-dev produced no cap binary' >&2; exit 1; }; \
+	  mkdir -p '$(BOOTSTRAP_ROOT)/bin'; \
+	  cp "$$dev_cap" '$(BOOTSTRAP_ROOT)/bin/cap'; \
+	  '$(BOOTSTRAP_ROOT)/bin/cap' build --help >/dev/null; \
+	  printf 'cap: %s/cap\n' '$(BOOTSTRAP_ROOT)/bin'
 
 # cap-core M0 contract tests (stage-0: pinned system compiler, assert-based runner, no framework).
 core-test: prerequisites
