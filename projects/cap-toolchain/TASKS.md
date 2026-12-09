@@ -8,6 +8,12 @@
     and the ed25519 verifier they exercise do not exist yet) — recorded,
     not skipped. T01 closes when goldens are committed with T02.
 - [ ] T02: Implement minimal vertical slice with C++26 and injected IO.
+  - 2026-12-09: the embedded ed25519 verifier (catalog signature step) is
+    implemented and cross-validated (`cap.toolchain.ed25519`, 136 vectors:
+    SHA-512, field multiplication, RFC 8032 + openssl + tamper negatives;
+    the harness caught and fixed a real f_sub inter-limb borrow bug).
+    Remaining slice: bundle manifest, catalog parse/verify wiring, store,
+    local-folder archive adapter.
 - [ ] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
 - [ ] T04: Add cross-module integration and regression fixtures.
 - [ ] T05: Implement cancellation, integrity and atomicity behavior where applicable.
