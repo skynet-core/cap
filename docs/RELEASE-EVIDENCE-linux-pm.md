@@ -139,11 +139,24 @@ process-tree termination, p99/throughput recorded).
 ## 10. Sanitizers, benchmarks, profiling, regression comparisons
 
 **Partially done.**
-- TSan: full-module stress job green (`test-stress-tsan`).
-- ASan+UBSan: `make sanitize` covers cap-core on the pinned clang
-  (existing G1 job); re-run on the candidate at freeze. MSan rejected
-  (no fully instrumented dependencies on this host — documented, never
-  claimed). TSan+process_test rejected (uninstrumented children).
+- ASan+UBSan+LeakSanitizer: `make sanitize` green on the current
+  candidate (2026-12-09): all 8 cap-core suites under ASan+UBSan+LSan
+  (clang), zero reports. Host deviation recorded: the Makefile pin
+  `/home/linuxbrew/.linuxbrew/bin/clang++` does not exist on this host;
+  the run used the system `/usr/bin/clang++` 23.1.5 via a command-line
+  override (`make sanitize CLANG=/usr/bin/clang++`). The pin should be
+  re-pointed or the override adopted at freeze.
+- TSan: two jobs — cap-core suites (5 concurrency tests via
+  `make sanitize`; digest/primitives excluded as single-threaded,
+  process_test excluded for uninstrumented children — scope printed by
+  the target) and the full-module stress fixture
+  (`make test-stress-tsan`, commit `7336099`: 50-member generated graph,
+  cancellation, TSan-instrumented module set, zero reports).
+- MSan rejected: no fully instrumented dependencies on this host
+  (documented by the target; never claimed).
+- Whole-module ASan/UBSan extension: candidate follow-up (clang module
+  builds for the full dependency graph); the current matrix covers
+  cap-core (ASan/UBSan/LSan) + full-tree concurrency (TSan).
 - Benchmarks recorded: scheduler (`dc52af3`, 10k-node scale `924ccac`),
   core digest/process + parser baselines (`bdd58cf`); budget checks
   (median <=3%, p99 <=10%, memory <=5%) verified for the scheduler against
