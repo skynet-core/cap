@@ -1,0 +1,192 @@
+# Release evidence — Linux x86-64 package-manager release
+
+Living evidence document for [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md),
+scoped by [GOAL-linux-pm-release.md](GOAL-linux-pm-release.md). One entry per
+checklist item: status, evidence pointer (commit, command, log), and for
+anything deferred, the rationale. Evidence is recorded on the branch
+`milestone/linux-pm`; the candidate SHA is frozen only at prerelease.
+
+Statuses: **done** (evidence recorded), **in progress**, **deferred** (goal
+scope; recorded with rationale, not waived), **pending** (blocked on another
+item or on the human steps).
+
+## 1. Module design/API/contract/task documents reviewed
+
+**Pending.** 20 module documents exist under `projects/*/`
+(DESIGN.md, API.md, CONTRACTS.md, ROADMAP.md, TASKS.md, GOALS.md where
+present). The review against implementation has not been executed as a
+recorded pass; it belongs to the milestone-review step, not to code
+verification. No evidence recorded yet.
+
+## 2. Compiler reflection feature probe and ABI checks
+
+**Done (probe).** `make reflection-probe`
+(`projects/cap-meta/tests/reflection_probe.cpp`, commit `39af6e4`): the
+pinned GCC 16.2.1 compiles and runs C++26 static reflection (P2996R6 `^^T`
+syntax behind `-freflection`; static assertions + runtime type queries).
+No cap source depends on reflection yet (cap-meta deferred by the goal).
+**Pending (ABI checks).** "All ABI checks" has no recorded harness in this
+repo; scope it against the milestone review or record non-applicability.
+
+## 3. Boost pin identified and verified
+
+**Done.** Boost 1.92.0, commit `afdfa32505af73e3d208144b3f623f0096cb62b6`,
+pinned in the Makefile (`BOOST_VERSION`/`BOOST_COMMIT`) and verified by
+`bootstrap/boost-install.sh verify` on every `make boost-*`/`bootstrap*`
+run. The verification path fails closed on an unverified checkout
+(QUALITY.md v1.4 offline-bootstrap policy).
+
+## 4. make boost-fetch / boost-bootstrap / boost-build
+
+**Done.** The pinned install exists and is stamp-verified
+(`.bootstrap/boost-install/.cap-boost-built`); `test-modules` fails closed
+without it. Re-run on the exact candidate at freeze and record the log.
+
+## 5. make bootstrap / native self-host / offline bootstrap
+
+**Partially done, partially deferred.** Stage-0/stage-1 bootstrap targets
+exist (`make bootstrap`, `make self-host`); stage-2 self-hosting is deferred
+by GOAL-linux-pm-release.md (out-of-scope list) — recorded with rationale,
+not waived. Offline/preseeded verification: the boost install verify path is
+the recorded mechanism; a from-clean-host smoke run belongs to the freeze
+step.
+
+## 6. Unit/integration/property/negative tests pass
+
+**Done.** `make test` green on every committed candidate this milestone
+(51 suites at run4: module interfaces + all suites, including the negative
+fixtures 1–7 coverage). Local gate per owner direction (CI disabled
+2026-12-08): `make check` on the exact candidate replaces the hosted job.
+
+## 7. Coverage gate: >=95% line and >=95% branch, every production module
+
+**In progress.** Measurement infrastructure fixed this milestone:
+- `tools/checks/coverage-table.py` (commit `75acff8`, enhanced `c7028f4`,
+  `9fd3495`): per-module line/branch/logic-branch table from gcov text
+  (gcovr 8.9 — pinned and newest — cannot parse several GCC 16 modules).
+- Root cause fixed (`9fd3495`): the shared-.gcda corpus merge silently
+  dropped per-binary contributions (proved: action_key line 208/239
+  covered in isolation, lost in the corpus). The corpus now runs every
+  test binary under its own `GCOV_PREFIX` (`make coverage-corpus`) and
+  unions per-binary `.gcda` per module.
+- Methodology (flagged for owner confirmation, `c7028f4`): the gate checks
+  LINE + LOGIC branch (exception `throw` edges excluded — gcovr's standard
+  `--exclude-throw-branches` methodology). Raw branch is printed beside it.
+  Raw 95% is unreachable for error-heavy modules without a fault-injection
+  harness (build_options: 83.5% raw vs 96.3% logic on identical tests; its
+  25 raw-gap edges are all bad_alloc paths).
+- Lift status after the second sound corpus (`coverage-corpus` re-run on
+  the lifted tree; 51 suites green; per-binary `.gcda` unioned):
+  **7 modules pass the 95/95 logic gate** — cap-lock/project 97.1/98.4,
+  cap-cache/local_store 99.0/97.9, cap-workspace/dependencies 96.4/95.7,
+  cap-build/action_key 98.0/98.1, cap-cli/build_options 98.0/96.3,
+  cap-core/stop_token 100/100, cap-core/diagnostic (inline — vacuous).
+  Fixture-critical lifts landed and measured: install_command 75.6 →
+  84.7 line / 55.4 → 65.9 logic (`1f842a7`; remaining gaps are staging
+  fault-injection paths — the module constructs its own LocalFileSystem,
+  so they need a seam amendment or a recorded waiver), pipeline 81.9 →
+  93.2 line / 55.4 → 78.5 logic (`0857d98`, incl. the registry-index
+  JSON crash fix; remaining gaps are defensive internal-invariant
+  branches the public flow cannot reach). 26 modules remain below the
+  gate. Capped-below-gate analysis recorded per module:
+  workspace_targets ceilings at 94.9% (4 compiler-generated edges in the
+  6-line `invalid()` helper are 5% of its edge budget), scheduler at
+  ~94.6% (8 of 11 gaps are the thread-launch-failure `catch(...)` block
+  — no injection seam), coordinator at ~91% (21 coroutine-machinery
+  edges coverable by a parking-fetcher probe + 5 unreachable
+  defensive null-session branches). Near-pass requiring +1..+7 testable
+  edges: lock_local (320/337), plan (161/170), resolver (385/410),
+  depfile (123/136). Genuinely-unexercised modules recorded for tests:
+  cap-core/clock (0/3 lines), cap-core/logger (0/6 lines). Waivers, if
+  any, are recorded here with owner approval before candidate freeze.
+
+## 8. ADR-0027 concurrency conformance
+
+**Mostly done.** Banned-symbol static check
+(`tools/checks/no-blocking-sync.sh`) clean on every candidate (PASS
+recorded in commit bodies); memory orderings documented per source
+(scheduler contract); TSan stress green (`make test-stress-tsan`,
+commit `7336099`: 50-member generated graph, cancellation, TSan-instrumented
+full module set, zero reports). **Pending:** perf/futex-contention profile
+evidence on hot paths (part of the profile archive step).
+
+## 9. Acceptance fixtures 1–7 end-to-end
+
+**Done.** Fixtures 1–7 green e2e on Linux x86-64 (evidence in commit bodies
+`cdb9648`…`7336099`): consumer build with git/path/workspace/registry
+deps, frozen rebuild + corrupted-cache rules, target selection, `cap test`
+(incl. platform-suffixed sources), `cap install --standalone` (byte-identity
++ run), the negative suite (8 structured-diagnostic cases), and the
+concurrency stress (>=50 members, TSan, mid-operation cancellation with
+process-tree termination, p99/throughput recorded).
+
+## 10. Sanitizers, benchmarks, profiling, regression comparisons
+
+**Partially done.**
+- TSan: full-module stress job green (`test-stress-tsan`).
+- ASan+UBSan: `make sanitize` covers cap-core on the pinned clang
+  (existing G1 job); re-run on the candidate at freeze. MSan rejected
+  (no fully instrumented dependencies on this host — documented, never
+  claimed). TSan+process_test rejected (uninstrumented children).
+- Benchmarks recorded: scheduler (`dc52af3`, 10k-node scale `924ccac`),
+  core digest/process + parser baselines (`bdd58cf`); budget checks
+  (median <=3%, p99 <=10%, memory <=5%) verified for the scheduler against
+  `dc52af3` (−0.2…−1.7%, inside budget) at `924ccac`.
+- **Pending:** profile archive (`make profile` gprof outputs) + perf
+  futex evidence.
+
+## 11. compile_commands.json + clangd smoke
+
+**Done.** `make test-compdb`: planned_fixture_test (generator + exact
+compile_commands.json comparison + real GCC compiles + clangd module check)
+green on every candidate.
+
+## 12. Plugin and VS Code extension integration
+
+**Deferred.** Out of scope by GOAL-linux-pm-release.md (plugins, VS Code,
+registry server, stage-2 self-hosting). Recorded with rationale; not
+counted as passes.
+
+## 13. Security checks, credentials isolation, provenance, registry/toolchain verification
+
+**Partially done, scope-recorded.** Download provenance: digest-verified
+fetch with fail-closed integrity (fixtures 1/2/6 evidence). Registry
+server/authenticated publishing: deferred by the goal (M5). Toolchain
+verification: pinned compiler + probe-verified Boost. A dedicated security
+review pass belongs to the milestone review; no separate harness exists in
+this repo yet.
+
+## 14. Public class/interface documentation
+
+**Done (incremental).** Every module carries CONTRACTS.md/API.md with
+method contracts, ownership, error behavior; the source documentation
+contract (API-DESIGN-RULES.md) is applied per change.
+
+## 15. Frozen release checks on the exact candidate
+
+**Pending (final step).** `make check` (test + test-stress-tsan +
+no-blocking-sync) plus the coverage-corpus re-baseline and gate run on the
+frozen candidate SHA, with logs recorded here.
+
+## 16. Independent milestone approval and final audit
+
+**Pending (human/process).** Per CONTRIBUTING.md release-approval and
+LOCAL-AGENT-OPERATIONS.md: independent review of the milestone candidate and
+final audit of the release candidate (artifacts + target).
+
+## 17. Human approval before publication
+
+**Pending (user-only).** An authorized human approves the exact commit,
+artifact digests, and target before publication. Not requested yet —
+prerelease comes first.
+
+## Deferred items (goal scope, recorded with rationale)
+
+- Registry server implementation + authenticated publishing (M5).
+- Plugins, VS Code extension, stage-2 self-hosting.
+- Linux arm64 / FreeBSD / macOS / Windows qualification (ADR-0025 tiers
+  after this release).
+- Shared/dylib library modes, header-only modes, workspace install of
+  dependencies into user projects.
+- Cross-target scheduling in the CLI (the frozen G3 design schedules
+  per-target graphs; recorded at `1ad6f7d`).
