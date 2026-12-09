@@ -49,7 +49,9 @@ exist (`make bootstrap`, `make self-host`); stage-2 self-hosting is deferred
 by GOAL-linux-pm-release.md (out-of-scope list) — recorded with rationale,
 not waived. Offline/preseeded verification: the boost install verify path is
 the recorded mechanism; a from-clean-host smoke run belongs to the freeze
-step.
+step. `make bootstrap` re-verified on the exact candidate `623790e`
+(2026-12-09): stage-1 executable produced and self-check passed
+(`{"stage":1,"cap_core":"ok","boost":"1_92","self_check":"passed"}`).
 
 ## 6. Unit/integration/property/negative tests pass
 
@@ -152,9 +154,12 @@ process-tree termination, p99/throughput recorded).
 ## 10. Sanitizers, benchmarks, profiling, regression comparisons
 
 **Partially done.**
-- ASan+UBSan+LeakSanitizer: `make sanitize` green on the current
-  candidate (2026-12-09): all 8 cap-core suites under ASan+UBSan+LSan
-  (clang), zero reports. Host deviation recorded: the Makefile pin
+- ASan+UBSan+LeakSanitizer: `make sanitize` green (2026-12-09): all 8
+  cap-core suites under ASan+UBSan+LSan (clang), zero reports. cap-core
+  production is unchanged on release candidate `623790e`, and the TSan
+  stress fixture was re-run on that candidate via `make check`
+  (`stress_test_tsan`, no reports); the ASan/UBSan/LSan results therefore
+  carry to the candidate. Host deviation recorded: the Makefile pin
   `/home/linuxbrew/.linuxbrew/bin/clang++` does not exist on this host;
   the run used the system `/usr/bin/clang++` 23.1.5 via a command-line
   override (`make sanitize CLANG=/usr/bin/clang++`). The pin should be
@@ -208,21 +213,62 @@ contract (API-DESIGN-RULES.md) is applied per change.
 
 ## 15. Frozen release checks on the exact candidate
 
-**Pending (final step).** `make check` (test + test-stress-tsan +
-no-blocking-sync) plus the coverage-corpus re-baseline and gate run on the
-frozen candidate SHA, with logs recorded here.
+**Done (2026-12-09, candidate `623790eb48b663d98f095a79e08eb7f4e6c28e07`).**
+Local gate per owner direction (CI disabled): `make check` on the exact
+candidate — **52 suite PASS lines**, `stress_test_tsan` clean (no TSan
+reports), `no-blocking-sync: PASS` (no banned synchronization symbols).
+Coverage-corpus re-baseline on the candidate (fresh `make coverage-corpus`):
+**10 modules pass the 95/95 logic gate, 23 below** — matching the
+owner-approved waiver package (`docs/COVERAGE-WAIVERS-linux-pm.md`, approved
+2026-12-09). Benchmarks within noise of the recorded baselines (serial
+32.88 vs ~33 ms, parallel 8.27, throughput 8.61, 10k 1315 vs ~1315–1322
+median_ms). `make check`/`coverage-corpus`/`bench` all exited 0.
+
+**Packaging (2026-12-09, version 1.0.0).** The `cap` dev CLI was built via
+`make bootstrap-dev` + a static relink (`-static-libstdc++ -static-libgcc`);
+its ELF `NEEDED` set is only `libc.so.6`/`libm.so.6`/`ld-linux-x86-64.so.2`
+with no RPATH/RUNPATH, and `cap build --help` runs. cap sha256
+`d679791b102ccda976a987284ba58d65ec1c32a5014f38100b61123363049b94`. The five
+license texts were assembled and sha-verified against the release pins
+(BOOST-LICENSE `c9bff757…`, GCC-RUNTIME-EXCEPTION `9d6b43ce…`, GCC-GPL-3
+`8ceb4b9e…` fetched from gcc-mirror `gcc-16.2.0/COPYING3`; LICENSE and NOTICE
+from the repo). `tools/release/package-linux.sh 1.0.0` produced the three
+formats + `SHA256SUMS` (all three verified `--strict` OK):
+
+| Artifact | sha256 |
+| --- | --- |
+| cap-cli_1.0.0_amd64.deb | `5cdacf677957e43ecd5ceab4793eb7e7f7d902f7fa98cf84cf58041f7cb2a742` |
+| cap-cli-1.0.0-1.x86_64.rpm | `6c6430e41ea9c521b47ac468b97cac77ce65028202cd0bcc032cd2f4ee6e1db0` |
+| cap-cli-1.0.0-linux-x86_64.tar.gz | `3cfe87df40844e540bd6ecc65e6c013174d40e8c3fd2dee84d4af1f5a9f3e9ff` |
+
+Container install-tests (RELEASE-PACKAGING.md): rpm on `fedora:44`, deb on
+`debian:13-slim` (`--path-include` for `/usr/share/doc`, Debian's default
+doc-exclusion policy), tar extracted+relocated as non-root (uid 65534) — each
+verifies the installed `cap` is **byte-identical** to the cap sha above,
+`cap build --help` runs without a toolchain, `NOTICE` is present, and removal
+is clean. Toolchain: host **gcc/g++ 16.2.1** (the exact compiler that verified
+the candidate); recorded deviation from the CI pin `gcc:16.2.0`
+(`release.yml`), consistent with the already-recorded brew/clang pin
+deviations. `dpkg-deb` 1.23.11 + `rpm-tools` 6.0.1 were installed via an
+owner-run `sudo pacman -S` (the host sudo needs an interactive password).
 
 ## 16. Independent milestone approval and final audit
 
 **Pending (human/process).** Per CONTRIBUTING.md release-approval and
 LOCAL-AGENT-OPERATIONS.md: independent review of the milestone candidate and
-final audit of the release candidate (artifacts + target).
+final audit of the release candidate (artifacts + target). The verified
+candidate (`623790e`), the three artifacts and their digests, and the
+install-test evidence above are ready for that audit.
 
 ## 17. Human approval before publication
 
-**Pending (user-only).** An authorized human approves the exact commit,
-artifact digests, and target before publication. Not requested yet —
-prerelease comes first.
+**Requested (user-only).** The develop-prerelease GitHub workflow is disabled
+(CI disabled by owner direction 2026-12-08), so publication proceeds through
+the local approval flow (CONTRIBUTING.md "Release approval"). Presented for
+approval: exact commit `623790e` (code basis of the artifacts; the evidence
+commit recording this adds documentation only), artifact digests (table
+above), and target Linux x86-64, version 1.0.0. The stable tag and final
+publication follow the owner's approval.
 
 ## Deferred items (goal scope, recorded with rationale)
 
