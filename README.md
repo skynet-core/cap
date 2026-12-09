@@ -1,6 +1,6 @@
 # CAP
 
-**C++ Awesome Packager** is a native C/C++ package manager and build engine in development. The M1 preview builds single binaries, multi-binary packages, static libraries, and local multi-project workspaces. It does not yet fetch packages from a registry or implement `cap install`.
+**C++ Awesome Packager** is a native C/C++ package manager and build engine. It builds single binaries, multi-binary packages, static libraries, and local multi-project workspaces; resolves, fetches and locks dependencies from local-path, Git and registry (client-side) sources; discovers and runs `*_test.cpp` test targets (`cap test`); and installs built artifacts (`cap install`). The first stable release targets Linux x86-64 — see [Getting started](docs/GETTING-STARTED.md) for a full walkthrough.
 
 The [platform plan](docs/ADR/0025-native-platform-support.md) requires Linux
 and FreeBSD on amd64 and arm64 for tier-one delivery. macOS arm64 and Windows
@@ -43,6 +43,8 @@ Set `VERSION` to the version in the filenames you downloaded. Add `$HOME/.local/
 See the [release packaging workflow](docs/RELEASE-PACKAGING.md) for target platforms and install checks.
 
 ## Use CAP
+
+For a full walkthrough — creating a project, building, testing, installing, and workspaces/dependencies — see [Getting started](docs/GETTING-STARTED.md). A summary follows.
 
 Set `CC` and `CXX` to the absolute compiler paths as shown above. With `cap` on your `PATH`, try the shipped named-module example from the root of this repository:
 
