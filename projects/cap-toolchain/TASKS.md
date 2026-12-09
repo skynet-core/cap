@@ -29,9 +29,29 @@
     synthetic bundle fetched, signature + digest verified, installed into
     the content-addressed store, probed via cap.toolchain.host (triple
     x86_64-linux-gnu) — M0-DRIVER: PIPELINE COMPLETE on both.
-  - Remaining for M0 completion: the REAL source-built GCC bundle (hours-
-    long build; replaces the synthetic stub tree in make-m0-bundle.sh) and
-    the cap CLI wiring (M1/M2: embedded anchor, selection, auto-provision).
+  - **M0 COMPLETION (2026-12-09): the real source-built GCC bundle is
+    built, qualified on host AND in the Debian 13.8 QEMU/KVM VM.**
+    Provenance (owner decision: upstream stable tarball + commit pin):
+    gcc-16.2.0 tarball (sha256 e6738e29…; release tag commit
+    78d4ac73dd391005b895a6148cd9831e28e1208b, gcc-mirror/gcc) +
+    binutils-2.47 (sha256 154ab23b…), compiled from source inside
+    debian:13-slim (glibc 2.41 target) with the container compiler as
+    bootstrap (--disable-bootstrap --disable-multilib --enable-languages=c,
+    c++, --with-pkgversion provenance stamp). Bundle: 550,520,867 bytes,
+    sha256 eb103bfbcbcad6748cc6b4ccbf50a2ab51efcd6e2ffa52a2ba63ddf69bc48e6c,
+    deterministic pack (byte-identical repack), dev-key signed catalog.
+    Qualification: signature VERIFIED → digest+size VERIFIED → installed
+    content-addressed (2.1GB) → probe triple x86_64-pc-linux-gnu →
+    installed compiler compiles+runs a C++26 program — on host AND in the
+    VM (tools/toolchain/vm-toolchain-certify.sh, repeatable). A real
+    failure mode was exercised en route: VM /tmp tmpfs exhaustion → clean
+    transient_io with staging cleanup and empty store (T01 interrupted-
+    install behavior, fail-closed).
+  - Store layout validation amended for real toolchains (top level + bin/
+    strict; lib//include/ unrestricted; no symlinks) — CONTRACTS.md
+    records the amendment.
+  - Remaining: cap CLI wiring (M1/M2: embedded anchor constant, selection,
+    auto-provision) and the M0 real-bundle CI reproducibility run.
 - [ ] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
 - [ ] T04: Add cross-module integration and regression fixtures.
 - [ ] T05: Implement cancellation, integrity and atomicity behavior where applicable.
