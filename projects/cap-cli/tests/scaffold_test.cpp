@@ -130,16 +130,27 @@ int main() {
   // --- error paths: repeated flags, unsafe names, IO refusals ---
   assert(!run_new({"--library", "--library", "x"}).has_value()); // repeated --library
   assert(!run_new({"."}).has_value());                           // "." is not a safe name
+  assert(!run_new({".."}).has_value());                          // ".." is not a safe name
+  assert(!run_new({""}).has_value());                            // empty name
+  assert(!run_new({"a\\b"}).has_value());                        // backslash is not a safe name
   {
     std::ofstream out("afile", std::ios::binary); // a regular file, not a directory
     out << "x";
   }
   assert(!run_new({"afile"}).has_value());         // target exists but is not a directory
-  assert(!run_new({"afile/sub"}).has_value());     // cannot create under a regular file
+  assert(!run_new({"afile/sub"}).has_value());     // unsafe name: contains a path separator
   assert(fs::create_directories("rodir"));
   assert(chmod("rodir", 0555) == 0);
   assert(!run_new({"rodir"}).has_value());         // cannot create rodir/src (EACCES)
   assert(chmod("rodir", 0755) == 0);
+
+  // --- target-directory creation failure (read-only working directory) ---
+  assert(fs::create_directories("rocwd"));
+  assert(chmod("rocwd", 0555) == 0);
+  assert(chdir("rocwd") == 0);
+  assert(!run_new({"newdir"}).has_value());        // cannot create newdir (EACCES)
+  assert(chmod(".", 0755) == 0);                   // restore before leaving
+  assert(chdir("..") == 0);
 
   // --- cap init: an empty DIR argument defaults to "." (the cwd) ---
   assert(fs::create_directories("initempty"));

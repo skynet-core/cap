@@ -217,6 +217,69 @@ int main() {
     assert(r.error().message.find("target") != std::string::npos);
   }
 
+  // --- tabs, CR (CRLF) and trailing comments are trimmed ---
+  {
+    auto dir = fs::path(root) / "whitespace";
+    write(dir / ".cap/config.local.toml",
+          "[toolchain]\r\n\tcc = \"/t-cc\"\t# trailing comment\r\n"
+          "  cxx = \"/t-cxx\"  \n");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(r.has_value());
+    assert(r->cc && *r->cc == "/t-cc");
+    assert(r->cxx && *r->cxx == "/t-cxx");
+    assert(!r->ar);
+  }
+
+  // --- a final line without a trailing newline still parses ---
+  {
+    auto dir = fs::path(root) / "no-final-newline";
+    write(dir / ".cap/config.local.toml", "[toolchain]\ncc = \"/nn-cc\"");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(r.has_value());
+    assert(r->cc && *r->cc == "/nn-cc");
+  }
+
+  // --- a bare "[" section header is malformed ---
+  {
+    auto dir = fs::path(root) / "bare-bracket";
+    write(dir / ".cap/config.local.toml", "[\n");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(!r.has_value());
+  }
+
+  // --- malformed values: unquoted single char, unterminated quote,
+  //     and an empty key ---
+  {
+    auto dir = fs::path(root) / "bad-values";
+    write(dir / ".cap/config.local.toml", "[toolchain]\ncc = a\n");
+    auto r1 = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                 filesystem);
+    assert(!r1.has_value());
+    write(dir / ".cap/config.local.toml", "[toolchain]\ncc = \"/x\n");
+    auto r2 = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                 filesystem);
+    assert(!r2.has_value());
+    write(dir / ".cap/config.local.toml", "[toolchain]\n= \"/x\"\n");
+    auto r3 = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                 filesystem);
+    assert(!r3.has_value());
+  }
+
+  // --- an empty pin value counts as missing ---
+  {
+    auto dir = fs::path(root) / "pin-empty";
+    write(dir / "cap-toolchain.toml",
+          "[toolchain]\nfamily = \"\"\nversion = \"16.2.1\"\n"
+          "target = \"x86_64-linux-gnu\"\n");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(!r.has_value());
+    assert(r.error().message.find("family") != std::string::npos);
+  }
+
   std::printf("cap-cli toolchain source: all checks passed\n");
   return 0;
 }
