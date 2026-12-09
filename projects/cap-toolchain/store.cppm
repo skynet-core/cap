@@ -113,11 +113,12 @@ struct InstalledToolchain {
 /// against `expected_digest` → de-duplicate (an existing `<digest>/` with a
 /// parseable manifest is reused) → stage under the store root → extract via
 /// the runner (`zstd -d`, `tar -xf`, absolute tool paths, empty environment,
-/// bounded) → validate every entry (no symlinks; exactly `manifest.toml`,
-/// `bin/{cc,cxx,ar}` regular+executable, `lib/`, `include/`; nothing else)
-/// → verify component digests against the parsed manifest → atomic rename to
-/// `<digest>/`. Any failure cleans the staging directory and leaves no
-/// partial state.
+/// bounded) → validate every entry (no symlinks anywhere; top level exactly
+/// {manifest.toml, bin, lib, include}; `bin/` exactly {cc, cxx, ar}
+/// regular+executable; `lib/`/`include/` unrestricted runtime/header
+/// content) → verify component digests against the parsed manifest → atomic
+/// rename to `<digest>/`. Any failure cleans the staging directory and
+/// leaves no partial state.
 /// @param[in] store_root const std::string& — Absolute store root (created
 ///        if missing).
 /// @param[in] archive std::span<const std::byte> — Exact bundle bytes.
@@ -356,66 +357,67 @@ core::Status store_run_step(const core::IProcessRunner &runner,
   return {};
 }
 
-/// Validate the extracted tree against the frozen bundle layout (T01):
-/// exactly manifest.toml + bin/{cc,cxx,ar} (regular, executable) + lib/ +
-/// include/ (directories); no symlinks anywhere; nothing else.
+/// Validate the extracted tree against the frozen bundle layout (T01,
+/// amended for real toolchains during M0 completion): the TOP LEVEL is
+/// exactly {manifest.toml, bin, lib, include}; `bin/` contains exactly
+/// {cc, cxx, ar} (regular, executable); `lib/` and `include/` carry
+/// unrestricted runtime/header content; NO symlinks anywhere.
 /// @param[in] entries const std::vector<StoreEntry>& — Typed listing of the
 ///        staging root.
 /// @param[in] staging const std::string& — Staging root path.
-/// @return core::Result<std::vector<StoreEntry>> — The manifest entry and
-///         component entries, or an integrity_failure diagnostic.
-core::Result<std::vector<StoreEntry>>
-store_validate_layout(const std::vector<StoreEntry> &entries,
-                      const std::string &staging) {
-  const auto suffix = [&](const char *name) {
-    return staging + "/" + name;
-  };
-  std::vector<std::string> allowed = {
-      suffix("manifest.toml"), suffix("bin"), suffix("bin/cc"),
-      suffix("bin/cxx"), suffix("bin/ar"), suffix("lib"), suffix("include")};
+/// @return core::Status — Success or an integrity_failure diagnostic.
+core::Status store_validate_layout(const std::vector<StoreEntry> &entries,
+                                   const std::string &staging) {
+  const std::string prefix = staging + "/";
   for (const auto &entry : entries) {
     if (entry.is_symlink)
       return std::unexpected(store_integrity(
           "bundle contains a symlink: " + entry.path));
-    bool known = false;
-    for (const auto &name : allowed)
-      if (entry.path == name)
-        known = true;
-    if (!known)
+    if (!entry.path.starts_with(prefix))
       return std::unexpected(store_integrity(
-          "unexpected bundle entry: " + entry.path));
+          "bundle entry escapes the root: " + entry.path));
+    const std::string rel = entry.path.substr(prefix.size());
+    if (rel == "manifest.toml") {
+      if (!entry.is_regular)
+        return std::unexpected(store_integrity(
+            "manifest.toml is not a regular file"));
+      continue;
+    }
+    if (rel == "bin" || rel == "lib" || rel == "include") {
+      if (!entry.is_dir)
+        return std::unexpected(store_integrity(
+            "bundle entry is not a directory: " + entry.path));
+      continue;
+    }
+    if (rel.starts_with("bin/")) {
+      const std::string tool = rel.substr(4);
+      if ((tool != "cc" && tool != "cxx" && tool != "ar") ||
+          !entry.is_regular || !entry.executable)
+        return std::unexpected(store_integrity(
+            "unexpected bundle entry: " + entry.path));
+      continue;
+    }
+    if (rel.starts_with("lib/") || rel.starts_with("include/"))
+      continue; // unrestricted runtime/header content
+    return std::unexpected(store_integrity(
+        "unexpected bundle entry: " + entry.path));
   }
-  // Required structure.
-  const auto find = [&](const std::string &path) -> const StoreEntry * {
+  // Required structure: the four top-level entries must all be present.
+  const auto find_top = [&](const std::string &name) {
     for (const auto &entry : entries)
-      if (entry.path == path)
-        return &entry;
-    return nullptr;
+      if (entry.path == prefix + name)
+        return true;
+    return false;
   };
-  struct Expect {
-    const char *path;
-    bool dir;
-    bool executable;
-  } expected[] = {
-      {"manifest.toml", false, false}, {"bin", true, false},
-      {"bin/cc", false, true},         {"bin/cxx", false, true},
-      {"bin/ar", false, true},         {"lib", true, false},
-      {"include", true, false}};
-  for (const auto &want : expected) {
-    const StoreEntry *entry = find(suffix(want.path));
-    if (entry == nullptr)
-      return std::unexpected(
-          store_integrity("bundle is missing " + suffix(want.path)));
-    if (want.dir && !entry->is_dir)
-      return std::unexpected(
-          store_integrity("bundle entry is not a directory: " + entry->path));
-    if (!want.dir && (!entry->is_regular || (want.executable && !entry->executable)))
+  for (const char *required : {"manifest.toml", "bin", "lib", "include"})
+    if (!find_top(required))
       return std::unexpected(store_integrity(
-          std::string("bundle entry is not a ") +
-          (want.executable ? "regular executable: " : "regular file: ") +
-          entry->path));
-  }
-  return entries;
+          std::string("bundle is missing ") + required));
+  for (const char *tool : {"cc", "cxx", "ar"})
+    if (!find_top(std::string("bin/") + tool))
+      return std::unexpected(store_integrity(
+          std::string("bundle is missing bin/") + tool));
+  return {};
 }
 
 } // namespace

@@ -24,8 +24,14 @@ triples; cross targets are M3). Violations are `invalid_input`.
 #### M0 bundle archive
 A bundle is a deterministic `.tar.zst` archive with the fixed layout
 `bin/cc`, `bin/cxx`, `bin/ar`, `lib/`, `include/`, `manifest.toml`
-(`lib/` and `include/` may be empty but must be present). Frozen archive
-rules, enforced on both pack and extract:
+(`lib/` and `include/` may be empty but must be present). Extraction
+validation (store): the top level is exactly {manifest.toml, bin, lib,
+include}; `bin/` contains exactly {cc, cxx, ar} (regular, executable);
+`lib/` and `include/` carry unrestricted runtime/header content (M0
+completion amendment 2026-12-09: a real toolchain's `lib/` holds the full
+install tree — the strict "nothing else" reading applies to the top level
+and `bin/` only); no symlinks anywhere. Frozen archive rules, enforced on
+both pack and extract:
 
 - Entries are sorted by path; tar header `mtime`, `uid`, `gid`, `uname`,
   `gname` are normalized to zero; modes are fixed (executables `0755`,
