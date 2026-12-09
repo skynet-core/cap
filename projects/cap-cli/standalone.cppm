@@ -29,6 +29,7 @@ import cap.sources.coordinator;
 import cap.workspace;
 import cap.workspace.dependencies;
 import cap.toolchain.host;
+import cap.toolchain.store;
 import cap.build.actions;
 import cap.build.modules;
 import cap.build.native_binary;
@@ -840,11 +841,14 @@ run_standalone(std::span<const std::string_view> args,
     auto context = resolve_context(*options, filesystem);
     if (!context)
       return std::unexpected(context.error());
-    // cargo-UX #3: resolve the toolchain from flags or the project's
-    // .cap/config.local.toml; a build requires all three tools.
-    auto toolchain = resolve_toolchain_source(context->loaded.root,
-                                              options->cc, options->cxx,
-                                              options->ar, filesystem);
+    // cargo-UX #3 + M1 selection: resolve the toolchain from flags, the
+    // project's committed pin (managed store) or .cap/config.local.toml;
+    // a build requires all three tools.
+    cap::toolchain::LocalStoreIo store_io;
+    auto toolchain = resolve_project_toolchain(context->loaded.root,
+                                               options->cc, options->cxx,
+                                               options->ar, filesystem,
+                                               store_io);
     if (!toolchain)
       return std::unexpected(toolchain.error());
     if (!toolchain->cc)

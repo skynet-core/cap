@@ -5,6 +5,7 @@
 // are rejected. Pure local file resolution; no compiler is run.
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -14,6 +15,7 @@
 
 import cap.core.diagnostic;
 import cap.core.filesystem;
+import cap.toolchain.store;
 import cap.cli.toolchain_source;
 
 namespace {
@@ -278,6 +280,146 @@ int main() {
                                                 filesystem);
     assert(!r.has_value());
     assert(r.error().message.find("family") != std::string::npos);
+  }
+
+  // === M1 selection: resolve_project_toolchain (pin → managed store) ===
+  cap::toolchain::LocalStoreIo store_io;
+  const std::string store_root = (fs::path(root) / "m1-store").string();
+  setenv("CAP_TOOLCHAIN_STORE", store_root.c_str(), 1);
+
+  /// Hand-craft one installed store entry (digest dir + manifest + tools).
+  auto make_store_entry = [&](const std::string &digest,
+                              const std::string &family,
+                              const std::string &version) {
+    const fs::path entry = fs::path(store_root) / digest;
+    fs::create_directories(entry / "bin");
+    const std::string hex64(64, 'a');
+    write(entry / "manifest.toml",
+               "manifest-version = 1\n\n[toolchain]\nfamily = \"" + family +
+                   "\"\nversion = \"" + version +
+                   "\"\ntarget = \"x86_64-linux-gnu\"\n\n[source]\n"
+                   "upstream-url = \"https://example.com/x.tar.xz\"\n"
+                   "upstream-commit = \"" + hex64.substr(0, 40) +
+                   "\"\n\n[components]\ncc = \"" + hex64 +
+                   "\"\ncxx = \"" + hex64 + "\"\nar = \"" + hex64 + "\"\n");
+    write(entry / "bin/cc", "#!/bin/sh\n");
+    write(entry / "bin/cxx", "#!/bin/sh\n");
+    write(entry / "bin/ar", "#!/bin/sh\n");
+  };
+
+  // Pinned project (identity gcc 16.2.0) + config that must NOT win.
+  const fs::path pinned = fs::path(root) / "pinned";
+  write(pinned / "cap-toolchain.toml",
+             "[toolchain]\nfamily = \"gcc\"\nversion = \"16.2.0\"\n"
+             "target = \"x86_64-linux-gnu\"\n");
+  write(pinned / ".cap/config.local.toml",
+             "[toolchain]\ncc = \"/cfg-cc\"\ncxx = \"/cfg-cxx\"\n"
+             "ar = \"/cfg-ar\"\n");
+
+  // --- pin + empty store -> missing_resource (no silent fallthrough) ---
+  {
+    auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
+                                                 filesystem, store_io);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::missing_resource);
+    assert(r.error().message.find("cap toolchain install") !=
+           std::string::npos);
+  }
+
+  // --- pin + matching store entry -> store tools beat config ---
+  make_store_entry(std::string(64, 'd'), "gcc", "16.2.0");
+  {
+    auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
+                                                 filesystem, store_io);
+    assert(r.has_value());
+    assert(r->cc && *r->cc == store_root + "/" + std::string(64, 'd') + "/bin/cc");
+    assert(r->cxx && *r->cxx == store_root + "/" + std::string(64, 'd') + "/bin/cxx");
+    assert(r->ar && *r->ar == store_root + "/" + std::string(64, 'd') + "/bin/ar");
+    assert(!r->config_path.has_value()); // tools came from the store
+    assert(r->pin_family && *r->pin_family == "gcc");
+  }
+
+  // --- explicit flags win over the pin ---
+  {
+    auto r = cap::cli::resolve_project_toolchain(pinned.string(), "/flag-cc",
+                                                 "/flag-cxx", "/flag-ar",
+                                                 filesystem, store_io);
+    assert(r.has_value());
+    assert(r->cc && *r->cc == "/flag-cc");
+    assert(r->cxx && *r->cxx == "/flag-cxx");
+    assert(r->ar && *r->ar == "/flag-ar");
+  }
+
+  // --- incomplete store entry (missing bin/ar) -> integrity_failure ---
+  // (single-match state: checked BEFORE the ambiguous case, since selection
+  // reports ambiguity before completeness)
+  {
+    fs::remove(fs::path(store_root) / std::string(64, 'd') / "bin/ar");
+    auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
+                                                 filesystem, store_io);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::integrity_failure);
+    write(fs::path(store_root) / std::string(64, 'd') / "bin/ar",
+          "#!/bin/sh\n");
+  }
+
+  // --- pin identity not in the store -> missing_resource ---
+  {
+    auto other = fs::path(root) / "pinned-other";
+    write(other / "cap-toolchain.toml",
+               "[toolchain]\nfamily = \"gcc\"\nversion = \"99.0.0\"\n"
+               "target = \"x86_64-linux-gnu\"\n");
+    auto r = cap::cli::resolve_project_toolchain(other.string(), "", "", "",
+                                                 filesystem, store_io);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::missing_resource);
+  }
+
+  // --- ambiguous store (two matching entries) -> invalid_input ---
+  make_store_entry(std::string(64, 'e'), "gcc", "16.2.0");
+  {
+    auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
+                                                 filesystem, store_io);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::invalid_input);
+    assert(r.error().message.find("ambiguous") != std::string::npos);
+  }
+
+  // --- no pin -> flags/config behavior unchanged (store untouched) ---
+  {
+    const fs::path plain = fs::path(root) / "plain";
+    write(plain / ".cap/config.local.toml",
+               "[toolchain]\ncc = \"/cfg-cc\"\ncxx = \"/cfg-cxx\"\n"
+               "ar = \"/cfg-ar\"\n");
+    auto r = cap::cli::resolve_project_toolchain(plain.string(), "", "", "",
+                                                 filesystem, store_io);
+    assert(r.has_value());
+    assert(r->cc && *r->cc == "/cfg-cc");
+    assert(r->cxx && *r->cxx == "/cfg-cxx");
+    assert(r->ar && *r->ar == "/cfg-ar");
+    auto r2 = cap::cli::resolve_project_toolchain(plain.string(), "/f-cc", "",
+                                                  "", filesystem, store_io);
+    assert(r2.has_value());
+    assert(r2->cc && *r2->cc == "/f-cc");
+  }
+
+  // --- HOME fallback when CAP_TOOLCHAIN_STORE is unset ---
+  {
+    unsetenv("CAP_TOOLCHAIN_STORE");
+    const char *old_home = getenv("HOME");
+    std::string saved_home = old_home ? old_home : "";
+    setenv("HOME", (fs::path(root) / "fake-home").string().c_str(), 1);
+    auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
+                                                 filesystem, store_io);
+    // The fake-home store does not exist -> missing_resource naming it.
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::missing_resource);
+    assert(r.error().message.find(".cap/toolchains") != std::string::npos);
+    if (!saved_home.empty())
+      setenv("HOME", saved_home.c_str(), 1);
+    else
+      unsetenv("HOME");
+    setenv("CAP_TOOLCHAIN_STORE", store_root.c_str(), 1);
   }
 
   std::printf("cap-cli toolchain source: all checks passed\n");

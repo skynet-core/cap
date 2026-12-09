@@ -1,16 +1,17 @@
 // cap-cli toolchain source: resolve a project's build toolchain from local
-// config and the committed pin (cargo-UX #3). Explicit flags win; otherwise
-// `.cap/config.local.toml [toolchain]` supplies cc/cxx/ar; a committed
-// `cap-toolchain.toml` pin declares the toolchain identity (authoritative
-// once M0 managed toolchains provision it; validated here).
-// Pure configuration resolution — the only IO is reading the two small
-// config files through the injected adapter.
+// config and the committed pin (cargo-UX #3). M1 selection: the committed
+// `cap-toolchain.toml` pin resolves against the managed toolchain store
+// (authoritative; missing → missing_resource, no silent fallthrough);
+// explicit flags always win; `.cap/config.local.toml` fills in when no pin
+// is present. Pure configuration resolution — the only IO is reading the
+// two small config files and store manifests through injected adapters.
 module;
 
 #include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <map>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@ export module cap.cli.toolchain_source;
 
 import cap.core.diagnostic;
 import cap.core.filesystem;
+import cap.toolchain.store;
 
 export namespace cap::cli {
 
@@ -34,7 +36,8 @@ struct ToolchainSource {
   /// Resolved archiver (absolute), when flagged or configured.
   std::optional<std::string> ar;
   /// Committed `cap-toolchain.toml` pin identity, when a pin is present.
-  /// Advisory until M0 provisions the declared toolchain.
+  /// Authoritative via managed-store selection (M1): a present pin
+  /// resolves to an installed store toolchain or fails.
   std::optional<std::string> pin_family;
   std::optional<std::string> pin_version;
   std::optional<std::string> pin_target;
@@ -61,6 +64,35 @@ core::Result<ToolchainSource> resolve_toolchain_source(
     const std::string &project_dir, std::string_view flag_cc,
     std::string_view flag_cxx, std::string_view flag_ar,
     const core::IFileSystem &filesystem);
+
+/// Resolve a project's toolchain with pin-aware managed-store selection
+/// (M1). Precedence: explicit flags > committed pin (`cap-toolchain.toml`)
+/// via the managed store > `.cap/config.local.toml` > absent (callers
+/// enforce requirement via toolchain_not_configured).
+///
+/// A present pin is authoritative over config: it resolves to the installed
+/// store toolchain matching its identity, or fails (`missing_resource` when
+/// not installed — auto-provision is M2; `invalid_input` when the store is
+/// ambiguous). There is no silent fallthrough to config or the system
+/// toolchain. The store root resolves from $CAP_TOOLCHAIN_STORE, else
+/// $HOME/.cap/toolchains (only consulted when a pin is present).
+/// @param[in] project_dir const std::string& — Discovered project/workspace
+///        root (the directory holding cap.toml).
+/// @param[in] flag_cc, flag_cxx, flag_ar std::string_view — Explicit
+///        overrides; empty when not given. A non-empty flag wins over the
+///        pin and config.
+/// @param[in] filesystem const core::IFileSystem& — Adapter for the config/
+///        pin files and store manifests; must outlive the call.
+/// @param[in] io const cap::toolchain::IStoreIo& — Store directory seam.
+/// @return core::Result<ToolchainSource> — The resolved tools (and pin
+///         identity), or a diagnostic. Tools absent from every source are
+///         nullopt (callers decide requirement).
+/// @throws std::bad_alloc If constructing the result fails.
+core::Result<ToolchainSource> resolve_project_toolchain(
+    const std::string &project_dir, std::string_view flag_cc,
+    std::string_view flag_cxx, std::string_view flag_ar,
+    const core::IFileSystem &filesystem,
+    const cap::toolchain::IStoreIo &io);
 
 /// Diagnostic for a tool that is neither flagged nor configured.
 /// @param[in] tool std::string_view — Tool name: "cc", "cxx" or "ar".
@@ -251,6 +283,69 @@ core::Diagnostic toolchain_not_configured(std::string_view tool) {
                            " is not configured: pass --" + tool +
                            " or set [toolchain] " + tool +
                            " in .cap/config.local.toml");
+}
+
+namespace {
+
+/// Default managed store root: $CAP_TOOLCHAIN_STORE, else
+/// $HOME/.cap/toolchains.
+/// @return core::Result<std::string> — Store root or a diagnostic.
+core::Result<std::string> default_store_root() {
+  if (const char *env = std::getenv("CAP_TOOLCHAIN_STORE");
+      env != nullptr && *env != '\0')
+    return std::string(env);
+  if (const char *home = std::getenv("HOME"); home != nullptr && *home != '\0')
+    return std::string(home) + "/.cap/toolchains";
+  return std::unexpected(toolchain_invalid(
+      "no managed store root: set CAP_TOOLCHAIN_STORE or HOME "
+      "(the project pins a toolchain)"));
+}
+
+} // namespace
+
+core::Result<ToolchainSource> resolve_project_toolchain(
+    const std::string &project_dir, std::string_view flag_cc,
+    std::string_view flag_cxx, std::string_view flag_ar,
+    const core::IFileSystem &filesystem,
+    const cap::toolchain::IStoreIo &io) {
+  // Config-only resolution + pin identity (flags are reapplied last).
+  auto src = resolve_toolchain_source(project_dir, "", "", "", filesystem);
+  if (!src)
+    return std::unexpected(src.error());
+  if (src->pin_family.has_value()) {
+    if (!src->pin_version.has_value() || !src->pin_target.has_value())
+      return std::unexpected(toolchain_invalid(
+          "incomplete cap-toolchain.toml pin: family, version and target "
+          "are all required"));
+    auto store_root = default_store_root();
+    if (!store_root)
+      return std::unexpected(store_root.error());
+    auto selected = cap::toolchain::select_installed_toolchain(
+        *store_root, *src->pin_family, *src->pin_version, *src->pin_target,
+        filesystem, io);
+    if (!selected)
+      return std::unexpected(selected.error());
+    src->cc = selected->cc;
+    src->cxx = selected->cxx;
+    src->ar = selected->ar;
+    // The tools came from the managed store, not from config.
+    src->config_path = std::nullopt;
+  }
+  // Explicit flags win over the pin and config.
+  if (!flag_cc.empty())
+    src->cc = std::string(flag_cc);
+  if (!flag_cxx.empty())
+    src->cxx = std::string(flag_cxx);
+  if (!flag_ar.empty())
+    src->ar = std::string(flag_ar);
+  // Flag-supplied tools must be absolute (parse-time validation exists in
+  // the build/test option parsers; this keeps the seam safe for any
+  // future caller).
+  for (const auto *tool : {&src->cc, &src->cxx, &src->ar})
+    if (tool->has_value() && !std::filesystem::path(**tool).is_absolute())
+      return std::unexpected(
+          toolchain_invalid("resolved toolchain paths must be absolute"));
+  return src;
 }
 
 } // namespace cap::cli

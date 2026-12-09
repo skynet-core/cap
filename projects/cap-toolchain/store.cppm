@@ -107,6 +107,38 @@ struct InstalledToolchain {
   std::string root;
 };
 
+/// A toolchain selected from the store by identity (M1 selection).
+struct SelectedToolchain {
+  /// Store directory name (64-char lowercase hex digest).
+  std::string digest;
+  /// Canonical store path `<store_root>/<digest>`.
+  std::string root;
+  /// Absolute tool paths under `<root>/bin`.
+  std::string cc, cxx, ar;
+};
+
+/// Select the installed toolchain matching an identity.
+///
+/// Scans the store root's top-level digest directories (skipping
+/// `.staging-*`), reads and parses each `manifest.toml`, and matches
+/// `(family, version, target)`. Unreadable or malformed manifests are
+/// skipped (they cannot match; a corrupt store entry is surfaced by
+/// install/list, not here). Zero matches: `missing_resource` with install
+/// guidance. Multiple matches: `invalid_input` (ambiguous — the store is
+/// content-addressed; identical identities over different bytes mean a
+/// confused store). One match: its `bin/{cc,cxx,ar}` must exist
+/// (`integrity_failure` otherwise).
+/// @param[in] store_root const std::string& — Absolute store root.
+/// @param[in] family, version, target std::string_view — Identity to match.
+/// @param[in] filesystem const core::IFileSystem& — Byte IO seam.
+/// @param[in] io const IStoreIo& — Directory seam.
+/// @return core::Result<SelectedToolchain> — The selection or diagnostic.
+/// @throws std::bad_alloc If selection storage cannot allocate.
+core::Result<SelectedToolchain> select_installed_toolchain(
+    const std::string &store_root, std::string_view family,
+    std::string_view version, std::string_view target,
+    const core::IFileSystem &filesystem, const IStoreIo &io);
+
 /// Install a digest-verified bundle archive into the store.
 ///
 /// Steps (T01 verification order, install side): verify the archive SHA-256
@@ -593,6 +625,79 @@ core::Status uninstall_toolchain(const std::string &store_root_in,
                          core::Severity::error,
                          "no such installed toolchain: " + target, {}, {}, {}});
   return io.remove_tree(target);
+}
+
+core::Result<SelectedToolchain> select_installed_toolchain(
+    const std::string &store_root, std::string_view family,
+    std::string_view version, std::string_view target,
+    const core::IFileSystem &filesystem, const IStoreIo &io) {
+  if (store_root.empty() || store_root.front() != '/' ||
+      store_root.find('\0') != std::string::npos)
+    return std::unexpected(
+        store_invalid("store root must be an absolute path"));
+  const std::string identity =
+      std::string(family) + " " + std::string(version) + " " +
+      std::string(target);
+  if (!io.exists(store_root))
+    return std::unexpected(core::Diagnostic{
+        core::ErrorCode::missing_resource, core::Severity::error,
+        "toolchain store does not exist: " + store_root +
+            "; install a toolchain with 'cap toolchain install <archive-dir>'",
+        {}, {}, {}});
+  auto listing = io.list_tree(store_root);
+  if (!listing)
+    return std::unexpected(listing.error());
+  const std::string prefix = store_root + "/";
+  std::vector<std::string> matches;
+  for (const auto &entry : listing.value()) {
+    if (!entry.path.starts_with(prefix))
+      continue;
+    const std::string rel = entry.path.substr(prefix.size());
+    if (!entry.is_dir || rel.find('/') != std::string::npos ||
+        rel.starts_with(".staging-"))
+      continue; // top-level digest directories only
+    auto bytes = filesystem.read(entry.path + "/manifest.toml");
+    if (!bytes)
+      continue; // unreadable entry cannot match; install/list surface it
+    std::string text(reinterpret_cast<const char *>(bytes->data()),
+                     bytes->size());
+    auto manifest = cap::toolchain::parse_bundle_manifest(
+        text, entry.path + "/manifest.toml");
+    if (!manifest)
+      continue; // malformed entry cannot match
+    if (manifest->family == family && manifest->version == version &&
+        manifest->target == target)
+      matches.push_back(entry.path);
+  }
+  if (matches.empty())
+    return std::unexpected(core::Diagnostic{
+        core::ErrorCode::missing_resource, core::Severity::error,
+        "pinned toolchain " + identity + " is not installed in " + store_root +
+            "; install it with 'cap toolchain install <archive-dir>'",
+        {}, {}, {}});
+  if (matches.size() > 1) {
+    std::string digests;
+    for (const auto &match : matches) {
+      if (!digests.empty())
+        digests += ", ";
+      digests += match.substr(match.rfind('/') + 1);
+    }
+    return std::unexpected(store_invalid(
+        "ambiguous toolchain store: " + std::to_string(matches.size()) +
+        " entries match " + identity + ": " + digests));
+  }
+  SelectedToolchain out;
+  out.root = matches.front();
+  out.digest = out.root.substr(out.root.rfind('/') + 1);
+  out.cc = out.root + "/bin/cc";
+  out.cxx = out.root + "/bin/cxx";
+  out.ar = out.root + "/bin/ar";
+  for (const auto *tool : {&out.cc, &out.cxx, &out.ar})
+    if (!io.exists(*tool))
+      return std::unexpected(store_integrity(
+          "installed toolchain " + out.digest + " is incomplete: missing " +
+          *tool));
+  return out;
 }
 
 } // namespace cap::toolchain

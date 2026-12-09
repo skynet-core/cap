@@ -22,6 +22,7 @@ import cap.core.filesystem;
 import cap.core.process;
 import cap.test;
 import cap.workspace;
+import cap.toolchain.store;
 import cap.cli.toolchain_source;
 
 export namespace cap::cli {
@@ -104,10 +105,13 @@ core::Result<TestCommandOutput> run_test_command(
   if (!loaded)
     return std::unexpected(loaded.error());
 
-  // cargo-UX #3: resolve the C++ compiler from the flag or the project's
-  // .cap/config.local.toml; cap test requires cxx only.
-  auto toolchain = resolve_toolchain_source(
-      loaded->root, "", cxx ? *cxx : std::string_view(), "", filesystem);
+  // cargo-UX #3 + M1 selection: resolve the C++ compiler from the flag,
+  // the project's committed pin (managed store) or .cap/config.local.toml;
+  // cap test requires cxx only.
+  cap::toolchain::LocalStoreIo store_io;
+  auto toolchain = resolve_project_toolchain(
+      loaded->root, "", cxx ? *cxx : std::string_view(), "", filesystem,
+      store_io);
   if (!toolchain)
     return std::unexpected(toolchain.error());
   if (!toolchain->cxx)
