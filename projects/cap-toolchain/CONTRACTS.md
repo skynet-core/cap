@@ -126,6 +126,14 @@ since cargo-UX #3). M0 resolves the pin against the store: installed →
 use; not installed → `missing_resource` (auto-provisioning is M2). With no
 pin, a configured default is used; with neither, an error.
 
+M1 implementation note (2026-12-10): the configured default lives in
+`$HOME/.cap/config.toml` `[toolchain]` (the same grammar as the pin; a
+malformed or incomplete section is `invalid_input`). Managed resolution
+(precedence, fully): explicit flags > project pin > user default >
+`.cap/config.local.toml` > not-configured error. A default identity
+resolves and auto-provisions (M2) exactly like a pin; the managed path
+outranks `.cap/config.local.toml` when an identity is configured.
+
 #### M0 error contract
 Every operation returns `core::Result<T>` or a structured diagnostic; the
 failure taxonomy is frozen: `invalid_input` (grammar/layout/schema

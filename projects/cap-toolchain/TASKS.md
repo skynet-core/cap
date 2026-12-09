@@ -52,10 +52,12 @@
     records the amendment.
   - Done since: embedded anchor + `cap toolchain install/list` (M1),
     pin→store selection in cap build/test (M1), on-demand auto-provisioning
-    via `CAP_TOOLCHAIN_ARCHIVE` (M2) — all qualified host + Debian 13 VM
-    with the real bundle (fresh-store auto-provision e2e).
-  - Remaining: M1 configured default toolchain, M3 target capabilities,
-    M0 real-bundle CI reproducibility run.
+    via `CAP_TOOLCHAIN_ARCHIVE` (M2), user-level default toolchain
+    (`~/.cap/config.toml [toolchain]`, M1 — completes M1) — all qualified
+    host + Debian 13 VM with the real bundle (fresh-store auto-provision
+    e2e for pin, archive and default paths).
+  - Remaining: M3 target capabilities, M0 real-bundle CI reproducibility
+    run.
 - [ ] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
 - [ ] T04: Add cross-module integration and regression fixtures.
 - [ ] T05: Implement cancellation, integrity and atomicity behavior where applicable.

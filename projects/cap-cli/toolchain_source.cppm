@@ -74,15 +74,17 @@ core::Result<ToolchainSource> resolve_toolchain_source(
 /// `.cap/config.local.toml` > absent (callers enforce requirement via
 /// toolchain_not_configured).
 ///
-/// A present pin is authoritative over config: it resolves to the installed
-/// store toolchain matching its identity. When the pin is not installed
-/// (`missing_resource`) and `CAP_TOOLCHAIN_ARCHIVE` names an archive
-/// source, the toolchain is auto-provisioned on demand (fetch + full
-/// signature/digest verification + install — identical lifecycle to
-/// `cap toolchain install`). Without an archive source: `missing_resource`
-/// with install guidance. There is no silent fallthrough to config or the
-/// system toolchain. The store root resolves from $CAP_TOOLCHAIN_STORE,
-/// else $HOME/.cap/toolchains (only consulted when a pin is present).
+/// A present pin (or, without one, the user's configured default in
+/// `~/.cap/config.toml [toolchain]`) is authoritative over config: it
+/// resolves to the installed store toolchain matching its identity. When
+/// the identity is not installed (`missing_resource`) and
+/// `CAP_TOOLCHAIN_ARCHIVE` names an archive source, the toolchain is
+/// auto-provisioned on demand (fetch + full signature/digest verification +
+/// install — identical lifecycle to `cap toolchain install`). Without an
+/// archive source: `missing_resource` with install guidance. There is no
+/// silent fallthrough to config or the system toolchain. The store root
+/// resolves from $CAP_TOOLCHAIN_STORE, else $HOME/.cap/toolchains (the
+/// managed path is only consulted when an identity is configured).
 /// @param[in] project_dir const std::string& — Discovered project/workspace
 ///        root (the directory holding cap.toml).
 /// @param[in] flag_cc, flag_cxx, flag_ar std::string_view — Explicit
@@ -312,6 +314,61 @@ core::Result<std::string> default_store_root() {
 
 } // namespace
 
+namespace {
+
+/// A configured toolchain identity.
+struct ToolchainIdentity {
+  std::string family, version, target;
+};
+
+/// Read the user's configured default toolchain from
+/// `$HOME/.cap/config.toml` `[toolchain]` (the same grammar as the project
+/// pin). No HOME, no file or no `[toolchain]` section → nullopt (the
+/// flags/config path applies); a present section must declare family,
+/// version and target (strict, like the pin).
+/// @param[in] filesystem const core::IFileSystem& — Read adapter.
+/// @return core::Result<std::optional<ToolchainIdentity>> — The identity
+///         or a diagnostic on a malformed file.
+/// @throws std::bad_alloc If allocation fails.
+core::Result<std::optional<ToolchainIdentity>>
+read_user_default(const core::IFileSystem &filesystem) {
+  const char *home = std::getenv("HOME");
+  if (home == nullptr || *home == '\0')
+    return std::nullopt;
+  const std::string path = std::string(home) + "/.cap/config.toml";
+  auto cfg = read_optional_config(path, filesystem);
+  if (!cfg)
+    return std::unexpected(cfg.error());
+  std::optional<ToolchainIdentity> out;
+  if (cfg->has_value()) {
+    const auto &k = **cfg;
+    const auto need = [&](const char *key) -> core::Result<std::string> {
+      const auto it = k.find(std::string("toolchain.") + key);
+      if (it == k.end() || it->second.empty())
+        return std::unexpected(toolchain_invalid(
+            path + ": [toolchain] " + key + " is required"));
+      return it->second;
+    };
+    ToolchainIdentity id;
+    auto fam = need("family");
+    if (!fam)
+      return std::unexpected(fam.error());
+    auto ver = need("version");
+    if (!ver)
+      return std::unexpected(ver.error());
+    auto tgt = need("target");
+    if (!tgt)
+      return std::unexpected(tgt.error());
+    id.family = *fam;
+    id.version = *ver;
+    id.target = *tgt;
+    out = id;
+  }
+  return out;
+}
+
+} // namespace
+
 core::Result<ToolchainSource> resolve_project_toolchain(
     const std::string &project_dir, std::string_view flag_cc,
     std::string_view flag_cxx, std::string_view flag_ar,
@@ -321,8 +378,24 @@ core::Result<ToolchainSource> resolve_project_toolchain(
   auto src = resolve_toolchain_source(project_dir, "", "", "", filesystem);
   if (!src)
     return std::unexpected(src.error());
-  if (src->pin_family.has_value()) {
-    if (!src->pin_version.has_value() || !src->pin_target.has_value())
+  // Managed identity (M1 selection): the project pin, else the user's
+  // configured default (~/.cap/config.toml [toolchain]).
+  std::optional<std::string> fam = src->pin_family;
+  std::optional<std::string> ver = src->pin_version;
+  std::optional<std::string> tgt = src->pin_target;
+  if (!fam.has_value()) {
+    auto def = read_user_default(filesystem);
+    if (!def)
+      return std::unexpected(def.error());
+    if (def->has_value()) {
+      fam = (*def)->family;
+      ver = (*def)->version;
+      tgt = (*def)->target;
+    }
+  }
+  if (fam.has_value()) {
+    if (src->pin_family.has_value() &&
+        (!ver.has_value() || !tgt.has_value()))
       return std::unexpected(toolchain_invalid(
           "incomplete cap-toolchain.toml pin: family, version and target "
           "are all required"));
@@ -330,20 +403,20 @@ core::Result<ToolchainSource> resolve_project_toolchain(
     if (!store_root)
       return std::unexpected(store_root.error());
     auto selected = cap::toolchain::select_installed_toolchain(
-        *store_root, *src->pin_family, *src->pin_version, *src->pin_target,
-        filesystem, io);
+        *store_root, *fam, *ver, *tgt, filesystem, io);
     if (!selected) {
-      // M2 auto-provisioning: a missing pin triggers an on-demand fetch
-      // when an archive source is configured. A corrupted/ambiguous store
-      // (integrity_failure / invalid_input) is NOT auto-fixed — surface it.
+      // M2 auto-provisioning: a missing identity triggers an on-demand
+      // fetch when an archive source is configured. A corrupted/ambiguous
+      // store (integrity_failure / invalid_input) is NOT auto-fixed —
+      // surface it.
       const char *archive_env = std::getenv("CAP_TOOLCHAIN_ARCHIVE");
       if (archive_env == nullptr || *archive_env == '\0' ||
           selected.error().code != core::ErrorCode::missing_resource)
         return std::unexpected(selected.error());
       auto provisioned = cap::toolchain::provision_pinned(
-          archive_env, *store_root, *src->pin_family, *src->pin_version,
-          *src->pin_target, cap::toolchain::embedded_anchor(), "/usr/bin/tar",
-          "/usr/bin/zstd", filesystem, runner, io);
+          archive_env, *store_root, *fam, *ver, *tgt,
+          cap::toolchain::embedded_anchor(), "/usr/bin/tar", "/usr/bin/zstd",
+          filesystem, runner, io);
       if (!provisioned)
         return std::unexpected(provisioned.error());
       selected = std::move(provisioned);

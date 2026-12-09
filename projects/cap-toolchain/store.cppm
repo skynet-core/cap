@@ -672,9 +672,9 @@ core::Result<SelectedToolchain> select_installed_toolchain(
   if (matches.empty())
     return std::unexpected(core::Diagnostic{
         core::ErrorCode::missing_resource, core::Severity::error,
-        "pinned toolchain " + identity + " is not installed in " + store_root +
+        "toolchain " + identity + " is not installed in " + store_root +
             "; install it with 'cap toolchain install <archive-dir>' or set "
-            "CAP_TOOLCHAIN_ARCHIVE to auto-provision pinned toolchains",
+            "CAP_TOOLCHAIN_ARCHIVE to auto-provision toolchains",
         {}, {}, {}});
   if (matches.size() > 1) {
     std::string digests;

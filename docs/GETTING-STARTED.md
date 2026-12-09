@@ -297,7 +297,12 @@ target = "x86_64-linux-gnu"
 
 With a pin present, `cap build` / `cap test` resolve the toolchain from
 cap's verified store (`CAP_TOOLCHAIN_STORE`, else `~/.cap/toolchains`) —
-explicit flags still override. A pinned toolchain that is not installed is
+explicit flags still override. Projects **without** a pin fall back to a
+user-level default: `~/.cap/config.toml` with the same `[toolchain]`
+table (family/version/target). Full precedence: flags → project pin →
+user default → `.cap/config.local.toml` → not-configured error. A
+default resolves and auto-provisions exactly like a pin. A pinned
+toolchain that is not installed is
 **auto-provisioned on demand** when `CAP_TOOLCHAIN_ARCHIVE` names an
 archive folder (a signed catalog + bundles, e.g. one produced by
 `tools/toolchain/build-gcc-bundle.sh`): cap fetches, verifies the ed25519

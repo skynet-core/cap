@@ -284,6 +284,9 @@ int main() {
   }
 
   // === M1 selection: resolve_project_toolchain (pin → managed store) ===
+  // Hermetic user home: no ~/.cap/config.toml default interferes with the
+  // pin/flags cases (the default cases below set HOME explicitly).
+  setenv("HOME", (fs::path(root) / "empty-home").string().c_str(), 1);
   cap::toolchain::LocalStoreIo store_io;
   cap::core::LocalProcessRunner runner;
   const std::string store_root = (fs::path(root) / "m1-store").string();
@@ -445,6 +448,84 @@ int main() {
     assert(!r.has_value());
     assert(r.error().code == cap::core::ErrorCode::missing_resource);
     unsetenv("CAP_TOOLCHAIN_ARCHIVE");
+  }
+
+  // === M1 default: ~/.cap/config.toml [toolchain] ===
+  const fs::path default_home = fs::path(root) / "default-home";
+  write(default_home / ".cap/config.toml",
+        "[toolchain]\nfamily = \"gcc\"\nversion = \"15.0.0\"\n"
+        "target = \"x86_64-linux-gnu\"\n");
+  make_store_entry(std::string(64, 'f'), "gcc", "15.0.0");
+  setenv("HOME", default_home.string().c_str(), 1);
+
+  // --- project without a pin resolves the user default from the store ---
+  {
+    const fs::path no_pin = fs::path(root) / "no-pin-default";
+    fs::create_directories(no_pin);
+    auto r = cap::cli::resolve_project_toolchain(no_pin.string(), "", "", "",
+                                                 filesystem, store_io,
+                                                 runner);
+    assert(r.has_value());
+    assert(r->cxx && *r->cxx ==
+                      store_root + "/" + std::string(64, 'f') + "/bin/cxx");
+    assert(r->cc && *r->cc ==
+                      store_root + "/" + std::string(64, 'f') + "/bin/cc");
+    assert(!r->config_path.has_value());
+  }
+
+  // --- a project pin beats the user default (the pin's identity 16.2.0 is
+  // the ambiguous d+e pair; the default's 15.0.0 would resolve cleanly) ---
+  {
+    auto r = cap::cli::resolve_project_toolchain(pinned.string(), "", "", "",
+                                                 filesystem, store_io,
+                                                 runner);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::invalid_input);
+    assert(r.error().message.find("ambiguous") != std::string::npos);
+  }
+
+  // --- default triggers auto-provisioning like a pin does ---
+  {
+    setenv("CAP_TOOLCHAIN_STORE",
+           (fs::path(root) / "empty-store").string().c_str(), 1);
+    setenv("CAP_TOOLCHAIN_ARCHIVE", "/nonexistent-archive-dir", 1);
+    const fs::path no_pin = fs::path(root) / "no-pin-default";
+    auto r = cap::cli::resolve_project_toolchain(no_pin.string(), "", "", "",
+                                                 filesystem, store_io,
+                                                 runner);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::missing_resource);
+    setenv("CAP_TOOLCHAIN_STORE", store_root.c_str(), 1);
+    unsetenv("CAP_TOOLCHAIN_ARCHIVE");
+  }
+
+  // --- malformed user default -> invalid_input ---
+  {
+    const fs::path bad_home = fs::path(root) / "bad-default-home";
+    write(bad_home / ".cap/config.toml", "[toolchain\nfamily = \"gcc\"\n");
+    setenv("HOME", bad_home.string().c_str(), 1);
+    const fs::path no_pin = fs::path(root) / "no-pin-default";
+    auto r = cap::cli::resolve_project_toolchain(no_pin.string(), "", "", "",
+                                                 filesystem, store_io,
+                                                 runner);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::invalid_input);
+    setenv("HOME", default_home.string().c_str(), 1);
+  }
+
+  // --- incomplete user default section -> invalid_input ---
+  {
+    const fs::path partial_home = fs::path(root) / "partial-default-home";
+    write(partial_home / ".cap/config.toml",
+          "[toolchain]\nfamily = \"gcc\"\n");
+    setenv("HOME", partial_home.string().c_str(), 1);
+    const fs::path no_pin = fs::path(root) / "no-pin-default";
+    auto r = cap::cli::resolve_project_toolchain(no_pin.string(), "", "", "",
+                                                 filesystem, store_io,
+                                                 runner);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::invalid_input);
+    setenv("HOME", default_home.string().c_str(), 1);
   }
 
   std::printf("cap-cli toolchain source: all checks passed\n");
