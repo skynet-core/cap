@@ -1,0 +1,4 @@
+CompileFlags:
+  BuiltinHeaders: QueryDriver
+  Add: [-std=c++26, -freflection]
+  Compiler: g++
