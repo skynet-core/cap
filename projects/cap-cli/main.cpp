@@ -9,6 +9,7 @@ import cap.core.stop_token;
 import cap.cli.standalone;
 import cap.cli.test_command;
 import cap.cli.install_command;
+import cap.cli.scaffold;
 
 namespace {
 /// The process-lifetime cancellation token for the build/install
@@ -50,6 +51,32 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; ++i)
       args.emplace_back(argv[i]);
     auto result = cap::cli::run_install_command(args, &g_stop);
+    if (!result) {
+      std::cerr << result.error().format() << '\n';
+      return 1;
+    }
+    for (const auto &line : result->lines)
+      std::cout << line << '\n';
+    return 0;
+  }
+  if (argc >= 2 && std::string_view(argv[1]) == "new") {
+    std::vector<std::string_view> args;
+    for (int i = 2; i < argc; ++i)
+      args.emplace_back(argv[i]);
+    auto result = cap::cli::run_new_command(args);
+    if (!result) {
+      std::cerr << result.error().format() << '\n';
+      return 1;
+    }
+    for (const auto &line : result->lines)
+      std::cout << line << '\n';
+    return 0;
+  }
+  if (argc >= 2 && std::string_view(argv[1]) == "init") {
+    std::vector<std::string_view> args;
+    for (int i = 2; i < argc; ++i)
+      args.emplace_back(argv[i]);
+    auto result = cap::cli::run_init_command(args);
     if (!result) {
       std::cerr << result.error().format() << '\n';
       return 1;
