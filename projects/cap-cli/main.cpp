@@ -10,6 +10,7 @@ import cap.cli.standalone;
 import cap.cli.test_command;
 import cap.cli.install_command;
 import cap.cli.scaffold;
+import cap.cli.toolchain_command;
 
 namespace {
 /// The process-lifetime cancellation token for the build/install
@@ -30,11 +31,12 @@ const char *const kCapUsage =
     "Usage: cap <command> [options]\n"
     "\n"
     "Commands:\n"
-    "  build    Resolve, fetch, lock and build targets; emit compile_commands.json\n"
-    "  test     Discover, build and run *_test.cpp targets\n"
-    "  install  Build, then publish the binaries to an install root\n"
-    "  new      Create a new project directory (cap.toml + starter sources)\n"
-    "  init     Scaffold a project into an existing directory\n"
+    "  build     Resolve, fetch, lock and build targets; emit compile_commands.json\n"
+    "  test      Discover, build and run *_test.cpp targets\n"
+    "  install   Build, then publish the binaries to an install root\n"
+    "  new       Create a new project directory (cap.toml + starter sources)\n"
+    "  init      Scaffold a project into an existing directory\n"
+    "  toolchain Manage the verified toolchain store (install/list)\n"
     "\n"
     "cap build options:\n"
     "  [--cc PATH] [--cxx PATH] [--ar PATH] Toolchain executables; else\n"
@@ -54,7 +56,8 @@ const char *const kCapUsage =
     "cap test options:    [--cxx PATH] [--manifest-path PATH]  (cxx else from config)\n"
     "cap install options: --standalone [--root DIR], plus the build options above\n"
     "cap new options:     [--binary | --library] NAME   (library is the default)\n"
-    "cap init options:    [--binary | --library] [DIR]  (library is the default)\n";
+    "cap init options:    [--binary | --library] [DIR]  (library is the default)\n"
+    "cap toolchain options: install <archive-dir> | list  [--store DIR] [--tar PATH] [--zstd PATH]\n";
 
 /// Per-command usage printed by `cap <cmd> --help` / `-h` (cargo-UX #1
 /// follow-up). build keeps its richer help inside cap.cli.standalone.
@@ -200,11 +203,29 @@ int main(int argc, char **argv) {
       std::cout << line << '\n';
     return 0;
   }
+  if (argc >= 2 && std::string_view(argv[1]) == "toolchain") {
+    std::vector<std::string_view> args;
+    for (int i = 2; i < argc; ++i)
+      args.emplace_back(argv[i]);
+    if (wants_help(args)) {
+      std::cout << cap::cli::toolchain_help();
+      return 0;
+    }
+    auto result = cap::cli::run_toolchain_command(args);
+    if (!result) {
+      std::cerr << result.error().format() << '\n';
+      return 1;
+    }
+    for (const auto &line : result->lines)
+      std::cout << line << '\n';
+    return 0;
+  }
   if (argc < 2 || std::string_view(argv[1]) != "build") {
     cap::core::Diagnostic error;
     error.code = cap::core::ErrorCode::invalid_input;
     error.message =
-        "expected build, test, install, new or init command; try 'cap --help'";
+        "expected build, test, install, new, init or toolchain command; "
+        "try 'cap --help'";
     std::cerr << error.format() << '\n';
     return 1;
   }

@@ -54,6 +54,11 @@ BOOTSTRAP_ROOT ?= $(CURDIR)/.bootstrap
 BOOST_SRC := $(BOOTSTRAP_ROOT)/boost-src
 BOOST_PREFIX := $(BOOTSTRAP_ROOT)/boost-install
 BOOST_STAMP := $(BOOST_PREFIX)/.cap-boost-built
+# Embedded toolchain trust anchor (M0 dev keypair; owner decision
+# 2026-12-09). Empty when the key file is absent — `cap toolchain install`
+# then fails closed. Production keys move to GitHub CI secrets before the
+# first public release (ADR-0028).
+CAP_TOOLCHAIN_ANCHOR := $(shell cat '$(BOOTSTRAP_ROOT)/toolchain-keys/anchor.pub' 2>/dev/null || true)
 CAP_BOOTSTRAP_SRC ?= bootstrap/main.cpp
 CAP_BOOTSTRAP_BIN := $(BOOTSTRAP_ROOT)/bin/cap-bootstrap
 CAP_CORE_TESTS := \
@@ -162,10 +167,13 @@ bootstrap-dev:
 	    projects/cap-resolver/resolver.cppm projects/cap-cache/local_store.cppm projects/cap-sources/sources.cppm projects/cap-sources/coordinator.cppm \
 	    projects/cap-build/actions.cppm projects/cap-build/action_key.cppm projects/cap-build/modules.cppm projects/cap-build/plan.cppm projects/cap-build/scheduler.cppm projects/cap-build/depfile.cppm projects/cap-build/native_binary.cppm \
 	    projects/cap-compdb/src/compdb.cppm projects/cap-toolchain/host.cppm \
+	    projects/cap-toolchain/anchor.cppm projects/cap-toolchain/ed25519.cppm \
+	    projects/cap-toolchain/bundle.cppm projects/cap-toolchain/catalog.cppm \
+	    projects/cap-toolchain/archive.cppm projects/cap-toolchain/store.cppm \
 	    projects/cap-test/test.cppm \
-	    projects/cap-cli/toolchain_source.cppm projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm projects/cap-cli/scaffold.cppm; do \
+	    projects/cap-cli/toolchain_source.cppm projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm projects/cap-cli/scaffold.cppm projects/cap-cli/toolchain_command.cppm; do \
 	    obj=$$(echo "$${src}" | sed 's|/|__|g'); obj=$${obj%.cppm}.o; \
-	    $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem "$$boost_prefix/include" -x c++ -c '$(CURDIR)/'$$src -o "$$obj"; \
+	    $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules '-DCAP_TOOLCHAIN_ANCHOR_HEX="$(CAP_TOOLCHAIN_ANCHOR)"' -isystem "$$boost_prefix/include" -x c++ -c '$(CURDIR)/'$$src -o "$$obj"; \
 	    set -- "$$@" "$$obj"; \
 	  done; \
 	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -c '$(CURDIR)/projects/cap-cli/main.cpp' -o main.o; \
@@ -380,6 +388,7 @@ CAP_TEST_MODULES := \
   projects/cap-manifest/manifest.cppm \
   projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
   projects/cap-workspace/dependencies.cppm projects/cap-lock/project.cppm \
+  projects/cap-toolchain/anchor.cppm \
   projects/cap-toolchain/ed25519.cppm \
   projects/cap-toolchain/bundle.cppm projects/cap-toolchain/catalog.cppm \
   projects/cap-toolchain/archive.cppm projects/cap-toolchain/store.cppm \
@@ -394,7 +403,7 @@ CAP_TEST_MODULES := \
   projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm \
   projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm \
   projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm \
-  projects/cap-cli/scaffold.cppm
+  projects/cap-cli/scaffold.cppm projects/cap-cli/toolchain_command.cppm
 CAP_TEST_OBJECT_NAMES := \
   $(addsuffix .o,$(subst /,__,$(patsubst projects/%.cppm,%,$(CAP_TEST_MODULES))))
 CAP_TEST_OBJECTS := $(addprefix $(TEST_MODULES_DIR)/,$(CAP_TEST_OBJECT_NAMES))
@@ -410,7 +419,7 @@ test-modules: prerequisites
 	@mkdir -p '$(TEST_MODULES_DIR)' '$(TEST_BIN)' '$(TEST_DIR)/scratch'
 	@cd '$(TEST_MODULES_DIR)' && for src in $(CAP_TEST_MODULES); do \
 	  obj=$$(echo "$$src" | sed -e 's|^projects/||' -e 's|/|__|g' -e 's|\.cppm$$|.o|'); \
-	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/'$$src -o "$$obj" || exit 1; \
+	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules '-DCAP_TOOLCHAIN_ANCHOR_HEX="$(CAP_TOOLCHAIN_ANCHOR)"' -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/'$$src -o "$$obj" || exit 1; \
 	done
 	@echo 'test-modules: built $(words $(CAP_TEST_MODULES)) module interfaces in $(TEST_MODULES_DIR)'
 
@@ -636,6 +645,9 @@ test-cli: test-modules
 	$(call cap_test_build,projects/cap-cli/tests/scaffold_test.cpp,scaffold_test); \
 	$(TEST_RUN) '$(TEST_BIN)/scaffold_test'; \
 	printf 'PASS cap-cli: scaffold_test\n'; \
+	$(call cap_test_build,projects/cap-cli/tests/toolchain_command_test.cpp,toolchain_command_test); \
+	$(TEST_RUN) '$(TEST_BIN)/toolchain_command_test' "$$(command -v openssl)" "$$(command -v tar)" "$$(command -v zstd)"; \
+	printf 'PASS cap-cli: toolchain_command_test\n'; \
 	$(call cap_test_build,projects/cap-cli/tests/toolchain_source_test.cpp,toolchain_source_test); \
 	$(TEST_RUN) '$(TEST_BIN)/toolchain_source_test'; \
 	printf 'PASS cap-cli: toolchain_source_test\n'; \
