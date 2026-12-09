@@ -167,6 +167,7 @@ bootstrap-dev:
 	    projects/cap-resolver/resolver.cppm projects/cap-cache/local_store.cppm projects/cap-sources/sources.cppm projects/cap-sources/coordinator.cppm \
 	    projects/cap-build/actions.cppm projects/cap-build/action_key.cppm projects/cap-build/modules.cppm projects/cap-build/plan.cppm projects/cap-build/scheduler.cppm projects/cap-build/depfile.cppm projects/cap-build/native_binary.cppm \
 	    projects/cap-compdb/src/compdb.cppm projects/cap-toolchain/host.cppm \
+	    projects/cap-toolchain/capabilities.cppm \
 	    projects/cap-toolchain/anchor.cppm projects/cap-toolchain/ed25519.cppm \
 	    projects/cap-toolchain/bundle.cppm projects/cap-toolchain/catalog.cppm \
 	    projects/cap-toolchain/archive.cppm projects/cap-toolchain/store.cppm \
@@ -395,6 +396,7 @@ CAP_TEST_MODULES := \
   projects/cap-toolchain/archive.cppm projects/cap-toolchain/store.cppm \
   projects/cap-toolchain/provision.cppm \
   projects/cap-toolchain/host.cppm \
+  projects/cap-toolchain/capabilities.cppm \
   projects/cap-test/test.cppm \
   projects/cap-build/actions.cppm projects/cap-build/action_key.cppm \
   projects/cap-build/modules.cppm \
@@ -552,6 +554,9 @@ test-toolchain: test-modules
 	$(call cap_test_build,projects/cap-toolchain/tests/store_test.cpp,store_test); \
 	$(TEST_RUN) '$(TEST_BIN)/store_test' "$$(command -v tar)" "$$(command -v zstd)"; \
 	printf 'PASS cap-toolchain: store_test\n'; \
+	$(call cap_test_build,projects/cap-toolchain/tests/capabilities_test.cpp,capabilities_test); \
+	$(TEST_RUN) '$(TEST_BIN)/capabilities_test' '$(CXX)' '$(CLANG)'; \
+	printf 'PASS cap-toolchain: capabilities_test\n'; \
 	$(call cap_test_build,projects/cap-toolchain/tests/host_test.cpp,host_test); \
 	$(TEST_RUN) '$(TEST_BIN)/host_test' '$(CC)' '$(CXX)' '$(AR_TOOL)'; \
 	printf 'PASS cap-toolchain: host_test\n'; \

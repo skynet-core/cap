@@ -181,6 +181,21 @@ archive source: `missing_resource` with install guidance.
 `cap.cli.toolchain_source::resolve_project_toolchain` orchestrates the
 precedence: flags > pin→store (auto-provision) > config > not-configured.
 
+#### M3 capability probe (amendment 2026-12-10)
+`cap.toolchain.capabilities` probes the resolved C++ compiler BEFORE any
+build work: `-fmodules` acceptance and P1689R5 dependency scanning
+(`-fdeps-format`/`-fdeps-target`/`-fdeps-file` with `-MD`/`-MF`), each via
+an isolated minimal syntax-only invocation over an empty TU (no writable
+outputs; /dev/null deps targets; no -std — flag acceptance is
+standard-independent; direct argv, empty environment, bounded 10s — the
+house probe rules). `require_build_capabilities` enforces both features
+with an `unsupported_capability` diagnostic naming the missing flags, the
+compiler and the GCC-16-class requirement — replacing raw mid-build
+compiler errors (grounded: g++ 14 rejects -fmodules; clang 23 accepts
+-fmodules but rejects the GCC-specific -fdeps-* flags). SDK/system-library
+resolution already runs against the SELECTED toolchain (the build seam
+probes the resolved tools), completing M3's second half.
+
 ### M1 local host probe (`cap.toolchain.host`)
 `HostTools` owns absolute executable paths for C compiler, C++ compiler, and archiver. `HostToolchain` owns those tools and their verified common host triple. `probe_host_toolchain(tools, runner)` is pure orchestration over an injected `cap::core::IProcessRunner`: direct argv only, empty environment allowlist, bounded 10-second invocations, no filesystem mutation/network/PATH lookup/install. It queries both GCC drivers with `-dumpmachine`, requiring exactly one newline-terminated line equal to `x86_64-linux-gnu` or `x86_64-pc-linux-gnu` and equal between drivers. It validates tool paths as absolute and NUL-free. The archiver is checked using `--version` (success status and nonempty output); GNU ar wrapper dependencies are outside this probe. Failures return structured diagnostics with tool/operation context. This is host identification only, not cross-compilation, authenticity, SDK resolution, or an action environment contract.
 

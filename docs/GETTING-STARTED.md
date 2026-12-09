@@ -28,6 +28,9 @@ know the `-fdeps-*` flags; cap's clang usage is sanitizer jobs only). Distributi
 without GCC 16 (Debian 13's default is GCC 14) can install and run cap but
 cannot build projects until a managed toolchain provisions the compiler
 (ADR-0028); qualification evidence: `RELEASE-EVIDENCE-linux-pm.md` item 18.
+cap probes the resolved compiler's capabilities before any build work and
+fails early with a structured `unsupported-capability` diagnostic naming
+the missing features when they are absent.
 
 ## 1. Install the `cap` CLI
 

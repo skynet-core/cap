@@ -29,6 +29,7 @@ import cap.sources.coordinator;
 import cap.workspace;
 import cap.workspace.dependencies;
 import cap.toolchain.host;
+import cap.toolchain.capabilities;
 import cap.toolchain.store;
 import cap.build.actions;
 import cap.build.modules;
@@ -604,6 +605,17 @@ prepare_outputs(const BuildOptions &options_value,
       {options.cc, options.cxx, options.ar}, runner);
   if (!host)
     return std::unexpected(host.error());
+  // M3 pre-flight: the resolved C++ compiler must accept cap's module
+  // and dependency flags BEFORE any build work (fail early with a
+  // structured diagnostic instead of a raw mid-build compiler error).
+  auto caps = toolchain::probe_build_capabilities(host->tools.cpp_compiler,
+                                                  runner);
+  if (!caps)
+    return std::unexpected(caps.error());
+  auto required =
+      toolchain::require_build_capabilities(*caps, host->tools.cpp_compiler);
+  if (!required)
+    return std::unexpected(required.error());
 
   for (auto &[member_index, fact] : facts) {
     const auto &library = *loaded.members[member_index].manifest.library;

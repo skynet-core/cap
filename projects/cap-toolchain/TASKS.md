@@ -53,11 +53,16 @@
   - Done since: embedded anchor + `cap toolchain install/list` (M1),
     pin→store selection in cap build/test (M1), on-demand auto-provisioning
     via `CAP_TOOLCHAIN_ARCHIVE` (M2), user-level default toolchain
-    (`~/.cap/config.toml [toolchain]`, M1 — completes M1) — all qualified
+    (`~/.cap/config.toml [toolchain]`, M1 — completes M1), pre-flight
+    capability probe (M3 — completes M3: the build seam probes the
+    resolved compiler's `-fmodules` + P1689R5 acceptance before any build
+    work and fails early with `unsupported_capability`; system-library
+    resolution already ran against the selected toolchain) — all qualified
     host + Debian 13 VM with the real bundle (fresh-store auto-provision
-    e2e for pin, archive and default paths).
-  - Remaining: M3 target capabilities, M0 real-bundle CI reproducibility
-    run.
+    e2e for pin, archive and default paths; capability e2e: clang config
+    on host, g++ 14 config in the VM — both early structured diagnostics).
+  - Remaining: M0 real-bundle CI reproducibility run. ADR-0028 milestones
+    M0–M3 are implemented.
 - [ ] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
 - [ ] T04: Add cross-module integration and regression fixtures.
 - [ ] T05: Implement cancellation, integrity and atomicity behavior where applicable.
