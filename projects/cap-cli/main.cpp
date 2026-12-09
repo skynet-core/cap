@@ -53,6 +53,62 @@ const char *const kCapUsage =
     "cap install options: --standalone [--root DIR], plus the build options above\n"
     "cap new options:     [--binary | --library] NAME   (library is the default)\n"
     "cap init options:    [--binary | --library] [DIR]  (library is the default)\n";
+
+/// Per-command usage printed by `cap <cmd> --help` / `-h` (cargo-UX #1
+/// follow-up). build keeps its richer help inside cap.cli.standalone.
+const char *const kTestUsage =
+    "cap test — discover, build and run *_test.cpp targets\n"
+    "\n"
+    "Usage: cap test --cxx PATH [--manifest-path PATH]\n"
+    "\n"
+    "  --cxx PATH            Absolute C++ compiler; builds and runs each test\n"
+    "  --manifest-path PATH  cap.toml or workspace directory to test\n"
+    "\n"
+    "Tests are discovered by convention (*_test.cpp, platform-suffixed).\n"
+    "Exits 0 only when every target passes.\n";
+const char *const kInstallUsage =
+    "cap install — build, then publish binaries to an install root\n"
+    "\n"
+    "Usage: cap install [--standalone] [--root DIR] <build options>\n"
+    "\n"
+    "  --standalone      Install per ADR-0008 (self-contained placement)\n"
+    "  --root DIR        Install prefix (default: CAP_INSTALL_ROOT, else ~/.local)\n"
+    "  <build options>   --cc/--cxx/--ar/--manifest-path/... pass through to build\n"
+    "\n"
+    "Binaries are published to <root>/bin/<name>, each verified byte-identical\n"
+    "to the built artifact.\n";
+const char *const kNewUsage =
+    "cap new — create a new project directory\n"
+    "\n"
+    "Usage: cap new [--binary | --library] NAME\n"
+    "\n"
+    "  --binary     Create an executable target ([[bin]] + src/main.cpp)\n"
+    "  --library    Create a static-library target ([lib]); the default\n"
+    "  NAME         Project directory + package name to create\n"
+    "\n"
+    "Fails if NAME exists and is non-empty. Writes cap.toml + starter sources\n"
+    "(including a *_test.cpp that cap test discovers).\n";
+const char *const kInitUsage =
+    "cap init — scaffold a project into an existing directory\n"
+    "\n"
+    "Usage: cap init [--binary | --library] [DIR]\n"
+    "\n"
+    "  --binary     Create an executable target ([[bin]] + src/main.cpp)\n"
+    "  --library    Create a static-library target ([lib]); the default\n"
+    "  DIR          Directory to initialize (default: current directory)\n"
+    "\n"
+    "Fails if DIR already has a cap.toml. The package name derives from DIR's\n"
+    "final component. Writes cap.toml + starter sources.\n";
+
+/// True when any argument requests help (--help / -h).
+/// @param[in] args std::span<const std::string_view> — Command arguments.
+/// @return bool — Whether per-command help was requested.
+bool wants_help(std::span<const std::string_view> args) {
+  for (const auto &arg : args)
+    if (arg == "--help" || arg == "-h")
+      return true;
+  return false;
+}
 } // namespace
 
 /// Dispatch the build, test or install command and render help, paths or
@@ -74,6 +130,10 @@ int main(int argc, char **argv) {
     std::vector<std::string_view> args;
     for (int i = 2; i < argc; ++i)
       args.emplace_back(argv[i]);
+    if (wants_help(args)) {
+      std::cout << kTestUsage;
+      return 0;
+    }
     auto result = cap::cli::run_test_command(args);
     if (!result) {
       std::cerr << result.error().format() << '\n';
@@ -89,6 +149,10 @@ int main(int argc, char **argv) {
     std::vector<std::string_view> args;
     for (int i = 2; i < argc; ++i)
       args.emplace_back(argv[i]);
+    if (wants_help(args)) {
+      std::cout << kInstallUsage;
+      return 0;
+    }
     auto result = cap::cli::run_install_command(args, &g_stop);
     if (!result) {
       std::cerr << result.error().format() << '\n';
@@ -102,6 +166,10 @@ int main(int argc, char **argv) {
     std::vector<std::string_view> args;
     for (int i = 2; i < argc; ++i)
       args.emplace_back(argv[i]);
+    if (wants_help(args)) {
+      std::cout << kNewUsage;
+      return 0;
+    }
     auto result = cap::cli::run_new_command(args);
     if (!result) {
       std::cerr << result.error().format() << '\n';
@@ -115,6 +183,10 @@ int main(int argc, char **argv) {
     std::vector<std::string_view> args;
     for (int i = 2; i < argc; ++i)
       args.emplace_back(argv[i]);
+    if (wants_help(args)) {
+      std::cout << kInitUsage;
+      return 0;
+    }
     auto result = cap::cli::run_init_command(args);
     if (!result) {
       std::cerr << result.error().format() << '\n';
