@@ -380,7 +380,10 @@ CAP_TEST_MODULES := \
   projects/cap-manifest/manifest.cppm \
   projects/cap-manifest/sources.cppm projects/cap-workspace/workspace.cppm \
   projects/cap-workspace/dependencies.cppm projects/cap-lock/project.cppm \
-  projects/cap-toolchain/ed25519.cppm projects/cap-toolchain/host.cppm \
+  projects/cap-toolchain/ed25519.cppm \
+  projects/cap-toolchain/bundle.cppm projects/cap-toolchain/catalog.cppm \
+  projects/cap-toolchain/archive.cppm projects/cap-toolchain/store.cppm \
+  projects/cap-toolchain/host.cppm \
   projects/cap-test/test.cppm \
   projects/cap-build/actions.cppm projects/cap-build/action_key.cppm \
   projects/cap-build/modules.cppm \
@@ -526,6 +529,18 @@ test-toolchain: test-modules
 	$(call cap_test_build,projects/cap-toolchain/tests/ed25519_test.cpp,ed25519_test); \
 	$(TEST_RUN) '$(TEST_BIN)/ed25519_test'; \
 	printf 'PASS cap-toolchain: ed25519_test\n'; \
+	$(call cap_test_build,projects/cap-toolchain/tests/bundle_test.cpp,bundle_test); \
+	$(TEST_RUN) '$(TEST_BIN)/bundle_test'; \
+	printf 'PASS cap-toolchain: bundle_test\n'; \
+	$(call cap_test_build,projects/cap-toolchain/tests/catalog_test.cpp,catalog_test); \
+	$(TEST_RUN) '$(TEST_BIN)/catalog_test'; \
+	printf 'PASS cap-toolchain: catalog_test\n'; \
+	$(call cap_test_build,projects/cap-toolchain/tests/archive_test.cpp,archive_test); \
+	$(TEST_RUN) '$(TEST_BIN)/archive_test'; \
+	printf 'PASS cap-toolchain: archive_test\n'; \
+	$(call cap_test_build,projects/cap-toolchain/tests/store_test.cpp,store_test); \
+	$(TEST_RUN) '$(TEST_BIN)/store_test' "$$(command -v tar)" "$$(command -v zstd)"; \
+	printf 'PASS cap-toolchain: store_test\n'; \
 	$(call cap_test_build,projects/cap-toolchain/tests/host_test.cpp,host_test); \
 	$(TEST_RUN) '$(TEST_BIN)/host_test' '$(CC)' '$(CXX)' '$(AR_TOOL)'; \
 	printf 'PASS cap-toolchain: host_test\n'; \
