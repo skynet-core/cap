@@ -170,3 +170,20 @@ lifecycle is considered complete.
    default toolchain in the release package.
 4. **Signing key management:** where the ed25519 signing key lives, how the
    public trust anchor is distributed/verified, and rotation.
+
+### Decisions (2026-12-09, owner)
+
+1. **Resolved — GCC first** for M0; clang/LLVM is a later milestone.
+2. **Resolved — upstream GCC tarball + commit pin.** Bundles are built from
+   official upstream release tarballs (stable releases only) with the exact
+   source commit recorded in the bundle manifest; no cap mirror.
+3. *Still open* (affects release packaging, not the M0 local-folder
+   pipeline); the distribution model above (on-demand download from the
+   owner's archive, rustup model) stands unless the owner changes it.
+4. **Resolved — dev: local keypair.** For development, a local ed25519
+   keypair is generated and its public key embedded in cap; bundles are
+   signed locally and downloaded from a local folder through the full
+   verification path. **Before the first public release**, the private key
+   moves to GitHub CI secrets and signing happens in CI. Rotation policy
+   (backup trust anchor / dual-signed transition catalogs) is deferred with
+   the CI migration.

@@ -169,6 +169,54 @@ int main() {
     assert(d.message.find("config.local.toml") != std::string::npos);
   }
 
+  // --- a config line with no '=' is rejected ---
+  {
+    auto dir = fs::path(root) / "noeq";
+    write(dir / ".cap/config.local.toml", "[toolchain]\ngarbage\n");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(!r.has_value());
+    assert(r.error().message.find("key = ") != std::string::npos);
+  }
+
+  // --- a config path that is a directory fails the read ---
+  {
+    auto dir = fs::path(root) / "dirconfig";
+    fs::create_directories(dir / ".cap/config.local.toml");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(!r.has_value());
+  }
+
+  // --- a pin path that is a directory fails the read ---
+  {
+    auto dir = fs::path(root) / "dirpin";
+    fs::create_directories(dir / "cap-toolchain.toml");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(!r.has_value());
+  }
+
+  // --- a pin missing family or target is rejected ---
+  {
+    auto dir = fs::path(root) / "pin-nofamily";
+    write(dir / "cap-toolchain.toml",
+          "[toolchain]\nversion = \"16.2.1\"\ntarget = \"x86_64-linux-gnu\"\n");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(!r.has_value());
+    assert(r.error().message.find("family") != std::string::npos);
+  }
+  {
+    auto dir = fs::path(root) / "pin-notarget";
+    write(dir / "cap-toolchain.toml",
+          "[toolchain]\nfamily = \"gcc\"\nversion = \"16.2.1\"\n");
+    auto r = cap::cli::resolve_toolchain_source(dir.string(), "", "", "",
+                                                filesystem);
+    assert(!r.has_value());
+    assert(r.error().message.find("target") != std::string::npos);
+  }
+
   std::printf("cap-cli toolchain source: all checks passed\n");
   return 0;
 }

@@ -13,6 +13,8 @@
 
 #include <unistd.h>
 
+#include <sys/stat.h>
+
 import cap.core.diagnostic;
 import cap.cli.scaffold;
 
@@ -124,6 +126,28 @@ int main() {
   assert(!run_init({"a", "b"}).has_value());                  // extra positional
   assert(!run_init({"--binary", "--library"}).has_value());   // conflict
   assert(!run_init({"--wat"}).has_value());                   // unknown flag
+
+  // --- error paths: repeated flags, unsafe names, IO refusals ---
+  assert(!run_new({"--library", "--library", "x"}).has_value()); // repeated --library
+  assert(!run_new({"."}).has_value());                           // "." is not a safe name
+  {
+    std::ofstream out("afile", std::ios::binary); // a regular file, not a directory
+    out << "x";
+  }
+  assert(!run_new({"afile"}).has_value());         // target exists but is not a directory
+  assert(!run_new({"afile/sub"}).has_value());     // cannot create under a regular file
+  assert(fs::create_directories("rodir"));
+  assert(chmod("rodir", 0555) == 0);
+  assert(!run_new({"rodir"}).has_value());         // cannot create rodir/src (EACCES)
+  assert(chmod("rodir", 0755) == 0);
+
+  // --- cap init: an empty DIR argument defaults to "." (the cwd) ---
+  assert(fs::create_directories("initempty"));
+  assert(chdir("initempty") == 0);
+  assert(run_init({""}).has_value());
+  assert(fs::is_regular_file("cap.toml"));
+  // a package name derived from the directory must be safe
+  assert(!run_init({"./-x"}).has_value());
 
   std::printf("cap-cli scaffold: all checks passed\n");
   return 0;
