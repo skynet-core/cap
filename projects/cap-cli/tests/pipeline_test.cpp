@@ -524,6 +524,92 @@ int main() {
     assert(plan.error().code == ErrorCode::missing_resource);
   }
 
+  // G5 coverage lift: load_registry_index validation paths, called
+  // directly with crafted index files (the CLI happy path runs through
+  // fixture1_test; these error paths had no in-suite coverage).
+  {
+    const fs::path idx_dir = root / "idx-tests";
+    fs::create_directories(idx_dir);
+    auto expect_index_error = [&](std::string_view name,
+                                  std::string_view content,
+                                  std::string_view needle) {
+      const fs::path p = idx_dir / name;
+      write_file(p, std::string(content));
+      auto r = cap::cli::load_registry_index(filesystem, p.string());
+      if (r) {
+        std::fprintf(stderr, "index %.*s was accepted\n",
+                     static_cast<int>(name.size()), name.data());
+        std::abort();
+      }
+      assert(r.error().code == ErrorCode::invalid_input);
+      assert(r.error().message.find(needle) != std::string::npos);
+    };
+    // A missing index file: the read diagnostic propagates.
+    auto missing = cap::cli::load_registry_index(
+        filesystem, (idx_dir / "nope.json").string());
+    assert(!missing && missing.error().code == ErrorCode::missing_resource);
+    expect_index_error("bad.json", "not json{", "not valid JSON");
+    expect_index_error("array.json", "[]", "root must be an object");
+    expect_index_error("extra-key.json",
+                       R"({"index-version": 1, "records": [], "extra": 1})",
+                       "unknown registry index key");
+    expect_index_error("missing-keys.json", R"({"index-version": 1})",
+                       "must declare index-version and records");
+    expect_index_error("version-2.json",
+                       R"({"index-version": 2, "records": []})",
+                       "unsupported registry index version");
+    expect_index_error("records-object.json",
+                       R"({"index-version": 1, "records": {}})",
+                       "records must be an array");
+    expect_index_error("record-int.json",
+                       R"({"index-version": 1, "records": [1]})",
+                       "record must be an object");
+    expect_index_error("field-int.json",
+                       R"({"index-version": 1, "records": [{"name": 1}]})",
+                       "field must be a string");
+    expect_index_error("record-extra.json",
+                       R"({"index-version": 1, "records": [{"name": "a", )"
+                       R"("version": "1.0.0", "digest": "abc", )"
+                       R"("base_url": "http://x", "extra": "y"}]})",
+                       "unknown registry index record key");
+    expect_index_error("record-missing.json",
+                       R"({"index-version": 1, "records": [{"name": "a", )"
+                       R"("version": "1.0.0"}]})",
+                       "must declare name, version, digest and");
+    expect_index_error("short-digest.json",
+                       R"({"index-version": 1, "records": [{"name": "a", )"
+                       R"("version": "1.0.0", "digest": "abc", )"
+                       R"("base_url": "http://x"}]})",
+                       "digest must be 64 hex digits");
+    const std::string upper64(64, 'A');
+    expect_index_error("upper-digest.json",
+                       std::string(R"({"index-version": 1, "records": [{)") +
+                           R"("name": "a", "version": "1.0.0", "digest": ")" +
+                           upper64 +
+                           R"(", "base_url": "http://x"}]})",
+                       "lowercase hex");
+    // The happy path parses: fields land in the record, digest decodes.
+    const std::string lower64(64, 'a');
+    write_file(idx_dir / "good.json",
+               std::string(R"({"index-version": 1, "records": [{)") +
+                   R"("name": "pkg", "version": "1.0.0", "digest": ")" +
+                   lower64 +
+                   R"(", "base_url": "http://127.0.0.1:1"}]})");
+    auto good =
+        cap::cli::load_registry_index(filesystem, (idx_dir / "good.json").string());
+    assert(good && good->size() == 1);
+    if (good && good->size() == 1) {
+      assert((*good)[0].name == "pkg");
+      assert((*good)[0].version == "1.0.0");
+      assert((*good)[0].base_url == "http://127.0.0.1:1");
+      bool all_aa = true;
+      for (const auto byte : (*good)[0].artifact_digest.bytes)
+        if (byte != static_cast<std::uint8_t>(0xaa))
+          all_aa = false;
+      assert(all_aa);
+    }
+  }
+
   server.stop();
   fs::remove_all(root);
   fs::remove_all(repo_root);

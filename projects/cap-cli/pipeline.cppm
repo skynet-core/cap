@@ -329,7 +329,7 @@ Result<std::vector<RegistryIndexRecord>> load_registry_index(
     root = boost::json::parse(
         std::string_view(reinterpret_cast<const char *>(text->data()),
                          text->size()));
-  } catch (const boost::system::error_code &) {
+  } catch (const boost::system::system_error &) {
     return detail::pipeline_error<std::vector<RegistryIndexRecord>>(
         ErrorCode::invalid_input,
         "registry index is not valid JSON",
