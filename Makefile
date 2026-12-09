@@ -604,10 +604,10 @@ bench: bench-core bench-parser bench-scheduler
 bench-core: prerequisites
 	@set -eu; \
 	dir='$(BOOTSTRAP_ROOT)/bench/core'; mkdir -p "$$dir/modules" "$$dir/bin"; \
-	cd "$$dir/modules" && for module in diagnostic digest process; do \
+	cd "$$dir/modules" && for module in diagnostic stop_token sync digest process; do \
 	  $(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/'$$module.cppm -o $$module.o || exit 1; \
 	done; \
-	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-core/benchmarks/core_bench.cpp' diagnostic.o digest.o process.o -o "$$dir/bin/core_bench"; \
+	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-core/benchmarks/core_bench.cpp' diagnostic.o stop_token.o sync.o digest.o process.o -o "$$dir/bin/core_bench"; \
 	"$$dir/bin/core_bench"
 
 bench-parser: prerequisites
@@ -637,10 +637,10 @@ profile: profile-core profile-parser
 profile-core: prerequisites
 	@set -eu; \
 	dir='$(BOOTSTRAP_ROOT)/profile/core'; mkdir -p "$$dir/modules" "$$dir/bin" "$$dir/run"; \
-	cd "$$dir/modules" && for module in diagnostic digest process; do \
+	cd "$$dir/modules" && for module in diagnostic stop_token sync digest process; do \
 	  $(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/projects/cap-core/'$$module.cppm -o $$module.o || exit 1; \
 	done; \
-	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-core/benchmarks/core_bench.cpp' diagnostic.o digest.o process.o -o "$$dir/bin/core_bench"; \
+	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-core/benchmarks/core_bench.cpp' diagnostic.o stop_token.o sync.o digest.o process.o -o "$$dir/bin/core_bench"; \
 	cd "$$dir/run" && "$$dir/bin/core_bench" && test -s gmon.out && gprof -b "$$dir/bin/core_bench" gmon.out > "$$dir/gprof-core.txt"; \
 	printf 'profile: core gprof report at %s/gprof-core.txt\n' "$$dir"
 
