@@ -229,7 +229,11 @@ HttpArchive::fetch_url(const std::string &url) const {
   core::ProcessSpec spec;
   spec.argv = {curl_, "--fail", "--silent", "--show-error", "--location",
                "--max-time", "300", url};
-  spec.env_allowlist = {"PATH", "HOME"};
+  // CURL_CA_BUNDLE lets an operator point curl at the CA that signs a
+  // private/self-signed archive server's TLS cert (the server's ed25519
+  // catalog signature is validated separately against cap's embedded
+  // trusted-anchor list; this is transport trust only).
+  spec.env_allowlist = {"PATH", "HOME", "CURL_CA_BUNDLE"};
   spec.timeout = std::chrono::milliseconds(310000);
   auto result = runner_.run(spec);
   if (!result)
