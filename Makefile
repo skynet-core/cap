@@ -85,9 +85,9 @@ reflection-probe: prerequisites
 	@'$(BOOTSTRAP_ROOT)/probes/reflection-probe'
 	@printf 'reflection-probe: pinned compiler supports C++26 reflection (^^T syntax, -freflection)\n'
 
-.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host toolchain-m0-driver core-test sanitize sanitize-toolchain core-coverage coverage-corpus test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
+.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host toolchain-m0-driver core-test sanitize sanitize-toolchain core-coverage coverage-corpus coverage-toolchain test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler bench-toolchain profile-core profile-parser profile-toolchain
 help:
-	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
+	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host core-test sanitize sanitize-toolchain core-coverage coverage-toolchain test-modules test-toolchain test check coverage bench bench-core bench-parser bench-scheduler bench-toolchain profile profile-core profile-parser profile-toolchain install clean'
 prerequisites:
 	@command -v $(GIT) >/dev/null || { echo 'ERROR: git is required' >&2; exit 1; }
 	@command -v $(CXX) >/dev/null || { echo 'ERROR: C++ compiler is required' >&2; exit 1; }
@@ -362,6 +362,26 @@ coverage-corpus: prerequisites
 	@sh tools/checks/cov-sync-gcno.sh '$(COV_ROOT)' '$(TEST_MODULES_DIR)' '$(BOOTSTRAP_ROOT)/modules/gcc-normal'
 	@printf 'coverage-corpus: per-binary .gcda trees under %s\n' '$(COV_ROOT)'
 	@printf 'measure: python3 tools/checks/coverage-table.py --gcda-root %s\n' '$(COV_ROOT)'
+
+# cap-toolchain local coverage check (T06): reports per-module line /
+# branch / logic coverage for the managed-toolchain modules against the T06
+# bar (85% line / 75% branch; 95% for critical algorithms — ed25519). Reads
+# the corpus data produced by `make coverage-corpus`. This is a REPORTING
+# target, not a hard gate: the current branch-coverage remainders are
+# classified with a waiver proposal in docs/COVERAGE-PROPOSALS.md pending
+# the owner decision, so flipping this to a failing gate (or the 95/95
+# release --gate) is a separate, owner-controlled step.
+COV_TC_MODULES := \
+  projects/cap-toolchain/ed25519.cppm projects/cap-toolchain/bundle.cppm \
+  projects/cap-toolchain/catalog.cppm projects/cap-toolchain/archive.cppm \
+  projects/cap-toolchain/store.cppm projects/cap-toolchain/provision.cppm \
+  projects/cap-toolchain/capabilities.cppm projects/cap-toolchain/anchor.cppm \
+  projects/cap-toolchain/host.cppm
+
+coverage-toolchain: prerequisites
+	@test -d '$(COV_ROOT)' || { echo 'ERROR: no coverage corpus; run make coverage-corpus first' >&2; exit 1; }
+	@printf 'coverage-toolchain: T06 bar = 85%% line / 75%% branch; 95%% critical (ed25519). Gap classification + waiver proposal: docs/COVERAGE-PROPOSALS.md (pending owner).\n'
+	@python3 tools/checks/coverage-table.py --gcda-root '$(COV_ROOT)' $(COV_TC_MODULES)
 
 # Stage-0 bootstrap: the pinned compiler builds the driver, which compiles
 # and verifies the stage-1 executable against the installed Boost.
@@ -756,7 +776,7 @@ check: test test-stress-tsan
 	@sh tools/checks/no-blocking-sync.sh
 	@printf 'check: local tests complete. Sanitizer jobs: cap-core (make sanitize) and the cap-toolchain pure-logic suites (make sanitize-toolchain); coverage jobs still cover cap-core only (make core-coverage) — whole-module coverage extension is pending under GOAL-linux-pm-release.md G1+.\n'
 
-bench: bench-core bench-parser bench-scheduler
+bench: bench-core bench-parser bench-scheduler bench-toolchain
 
 bench-core: prerequisites
 	@set -eu; \
@@ -766,6 +786,34 @@ bench-core: prerequisites
 	done; \
 	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-core/benchmarks/core_bench.cpp' diagnostic.o stop_token.o sync.o digest.o process.o -o "$$dir/bin/core_bench"; \
 	"$$dir/bin/core_bench"
+
+# cap-toolchain hot-path benchmark (T08). The module closure spans
+# cap-core + cap-toolchain, so it is listed as name:src pairs in
+# TOPOLOGICAL order (each module's imports compile before it; GCC writes
+# BMIs to gcm.cache/ in the cwd). -O2 without -pg for clean timing;
+# profile-toolchain does the separate -pg build.
+CAP_TC_BENCH_MODULES := \
+  diagnostic:projects/cap-core/diagnostic.cppm \
+  stop_token:projects/cap-core/stop_token.cppm \
+  sync:projects/cap-core/sync.cppm \
+  ed25519:projects/cap-toolchain/ed25519.cppm \
+  digest:projects/cap-core/digest.cppm \
+  filesystem:projects/cap-core/filesystem.cppm \
+  bundle:projects/cap-toolchain/bundle.cppm \
+  process:projects/cap-core/process.cppm \
+  capabilities:projects/cap-toolchain/capabilities.cppm \
+  store:projects/cap-toolchain/store.cppm
+
+bench-toolchain: prerequisites
+	@set -eu; \
+	dir='$(BOOTSTRAP_ROOT)/bench/toolchain'; mkdir -p "$$dir/modules" "$$dir/bin"; \
+	cd "$$dir/modules" && for pair in $(CAP_TC_BENCH_MODULES); do \
+	  name=$${pair%%:*}; src=$${pair##*:}; \
+	  $(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/'$$src -o $$name.o || exit 1; \
+	done; \
+	objs=''; for pair in $(CAP_TC_BENCH_MODULES); do objs="$$objs $${pair%%:*}.o"; done; \
+	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-toolchain/benchmarks/toolchain_bench.cpp' $$objs -o "$$dir/bin/toolchain_bench"; \
+	"$$dir/bin/toolchain_bench" '$(CXX)' "$$(command -v tar)" "$$(command -v zstd)"
 
 bench-parser: prerequisites
 	@set -eu; \
@@ -789,7 +837,7 @@ bench-scheduler: prerequisites
 	$(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-build/benchmarks/scheduler_bench.cpp' diagnostic.o stop_token.o actions.o plan.o scheduler.o -o "$$dir/bin/scheduler_bench"; \
 	"$$dir/bin/scheduler_bench"
 
-profile: profile-core profile-parser
+profile: profile-core profile-parser profile-toolchain
 
 profile-core: prerequisites
 	@set -eu; \
@@ -800,6 +848,18 @@ profile-core: prerequisites
 	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-core/benchmarks/core_bench.cpp' diagnostic.o stop_token.o sync.o digest.o process.o -o "$$dir/bin/core_bench"; \
 	cd "$$dir/run" && "$$dir/bin/core_bench" && test -s gmon.out && gprof -b "$$dir/bin/core_bench" gmon.out > "$$dir/gprof-core.txt"; \
 	printf 'profile: core gprof report at %s/gprof-core.txt\n' "$$dir"
+
+profile-toolchain: prerequisites
+	@set -eu; \
+	dir='$(BOOTSTRAP_ROOT)/profile/toolchain'; mkdir -p "$$dir/modules" "$$dir/bin" "$$dir/run"; \
+	cd "$$dir/modules" && for pair in $(CAP_TC_BENCH_MODULES); do \
+	  name=$${pair%%:*}; src=$${pair##*:}; \
+	  $(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules -x c++ -c '$(CURDIR)/'$$src -o $$name.o || exit 1; \
+	done; \
+	objs=''; for pair in $(CAP_TC_BENCH_MODULES); do objs="$$objs $${pair%%:*}.o"; done; \
+	$(CXX) -std=c++26 -O2 -pg -Wall -Wextra -Werror -fmodules '$(CURDIR)/projects/cap-toolchain/benchmarks/toolchain_bench.cpp' $$objs -o "$$dir/bin/toolchain_bench"; \
+	cd "$$dir/run" && "$$dir/bin/toolchain_bench" '$(CXX)' "$$(command -v tar)" "$$(command -v zstd)" && test -s gmon.out && gprof -b "$$dir/bin/toolchain_bench" gmon.out > "$$dir/gprof-toolchain.txt"; \
+	printf 'profile: toolchain gprof report at %s/gprof-toolchain.txt\n' "$$dir"
 
 profile-parser: bench-parser
 	@set -eu; \

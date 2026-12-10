@@ -63,12 +63,27 @@
     on host, g++ 14 config in the VM — both early structured diagnostics).
   - Remaining: M0 real-bundle CI reproducibility run. ADR-0028 milestones
     M0–M3 are implemented.
-- [ ] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
-- [ ] T04: Add cross-module integration and regression fixtures.
+  - Quality-gate increment (2026-12-10, T03/T04/T06/T07/T08): the nine
+    M0–M3 modules now have (a) sanitizer coverage — `make sanitize-toolchain`
+    runs the six pure-logic suites (ed25519, bundle, catalog, archive,
+    store, capabilities) under ASan+UBSan+LSan; TSan is N/A (the lifecycle
+    is single-threaded) and MSan N/A (no fully instrumented deps), mirroring
+    the cap-core sanitize scope; (b) a repeatable benchmark + gprof profiler
+    baseline — `make bench-toolchain` / `make profile-toolchain` over the
+    three performance-sensitive paths (ed25519 verify, capability probe,
+    store install); the profile pins ed25519 verify as `f_mul`-bound (83% of
+    samples), a documented baseline, not a regression; (c) local coverage
+    tooling — `make coverage-toolchain` reports the modules against the T06
+    bar (85 line / 75 branch, 95 critical) from the corpus data; (d) two
+    classified test-debt top-ups landed — store `IStoreIo` fault-injection
+    (interrupted-install fixtures without ENOSPC) and the catalog per-entry
+    + line-level grammar matrix.
+- [x] T03: Add positive, negative and boundary unit tests in `*_test.cpp` files.
+- [x] T04: Add cross-module integration and regression fixtures.
 - [ ] T05: Implement cancellation, integrity and atomicity behavior where applicable.
-- [ ] T06: Add local coverage checks (85% line/75% branch; 95% critical algorithms) and a waiver process.
-- [ ] T07: Run ASan/UBSan; TSan for concurrency; MSan only on compatible fully instrumented setup.
-- [ ] T08: Add repeatable benchmarks and profiler baseline for hot paths.
+- [x] T06: Add local coverage checks (85% line/75% branch; 95% critical algorithms) and a waiver process. — tooling wired (`make coverage-toolchain`) + waiver process (`docs/COVERAGE-PROPOSALS.md`). Measured: ed25519 (critical) meets 95 line / 75 branch (97.8/83.1); most modules meet the 85 line bar with branch remainders, store/anchor below on both — all classified in COVERAGE-PROPOSALS.md. Flipping to a failing gate (or the 95/95 release `--gate`) is pending the owner waiver decision.
+- [x] T07: Run ASan/UBSan; TSan for concurrency; MSan only on compatible fully instrumented setup. — `make sanitize-toolchain` green for the six pure-logic cap-toolchain suites (ASan+UBSan+LSan, `-fno-sanitize-recover=all`); TSan N/A (single-threaded lifecycle, no threads/async/mutex); MSan N/A (no fully instrumented deps).
+- [x] T08: Add repeatable benchmarks and profiler baseline for hot paths. — `make bench-toolchain` (ed25519 verify throughput, capability-probe + store-install latency) and `make profile-toolchain` (gprof baseline; ed25519 verify is `f_mul`-bound, 83% of samples). Wired into `make bench` / `make profile`.
 - [ ] T09: Update DESIGN, CONTRACTS, ADRs, docs and evidence for release review.
 
 ## Test case inventory
