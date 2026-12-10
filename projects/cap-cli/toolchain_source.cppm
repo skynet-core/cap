@@ -452,7 +452,7 @@ core::Result<ToolchainSource> resolve_project_toolchain(
         return std::unexpected(selected.error());
       auto provisioned = cap::toolchain::provision_pinned(
           archive_env, *store_root, *fam, *ver, *tgt,
-          cap::toolchain::embedded_anchor(), "/usr/bin/tar", "/usr/bin/zstd",
+          cap::toolchain::embedded_anchors(), "/usr/bin/tar", "/usr/bin/zstd",
           filesystem, runner, io);
       if (!provisioned)
         return std::unexpected(provisioned.error());
@@ -577,7 +577,7 @@ core::Result<std::vector<std::string>> ensure_default_toolchain(
     return std::unexpected(store_root.error());
   auto provisioned = cap::toolchain::provision_latest_stable(
       remote, *store_root, pref->family, pref->target,
-      cap::toolchain::embedded_anchor(), "/usr/bin/tar", "/usr/bin/zstd",
+      cap::toolchain::embedded_anchors(), "/usr/bin/tar", "/usr/bin/zstd",
       "/usr/bin/curl", filesystem, runner, io);
   if (!provisioned)
     return std::unexpected(provisioned.error());

@@ -310,6 +310,35 @@ path    = "b.tar.zst"
     assert(r4.error().code == cap::core::ErrorCode::invalid_input);
   }
 
+  // --- Trusted-anchor LIST: a catalog signed by one key validates when that
+  // key is ANYWHERE in the trusted list (embedded_anchors semantics: the
+  // verifier tries each 32-byte key, the one whose SHA-512[0:8] matches the
+  // minisig key id must verify the signature). ---
+  {
+    const std::span<const std::byte> catalog_bytes(
+        reinterpret_cast<const std::byte *>(k_catalog.data()), k_catalog.size());
+    const std::string sig = sig_file(k_sig_b64);
+    const auto signer = anchor_key(); // the key k_sig_b64 signs k_catalog with
+    const std::vector<std::byte> other(32, std::byte{0xA5}); // an unrelated key
+    // [other, signer]: signer's key id matches -> verifies.
+    std::vector<std::byte> list;
+    list.insert(list.end(), other.begin(), other.end());
+    list.insert(list.end(), signer.begin(), signer.end());
+    auto ok = cap::toolchain::verify_catalog_signature(
+        catalog_bytes, sig, std::span<const std::byte>(list));
+    assert(ok.has_value());
+    // [other] only: no trusted key matches the key id -> integrity_failure.
+    auto bad = cap::toolchain::verify_catalog_signature(
+        catalog_bytes, sig, std::span<const std::byte>(other));
+    assert(!bad.has_value());
+    assert(bad.error().code == cap::core::ErrorCode::integrity_failure);
+    // Empty list -> invalid_input (fail closed).
+    auto empty = cap::toolchain::verify_catalog_signature(
+        catalog_bytes, sig, std::span<const std::byte>());
+    assert(!empty.has_value());
+    assert(empty.error().code == cap::core::ErrorCode::invalid_input);
+  }
+
   // --- Version comparison + latest-stable selection (T08/goal foundation)
   // ---
   {

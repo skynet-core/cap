@@ -487,9 +487,9 @@ core::Status verify_catalog_signature(
     std::span<const std::byte> catalog_bytes,
     std::string_view signature_file,
     std::span<const std::byte> anchor_public_key) {
-  if (anchor_public_key.size() != 32)
+  if (anchor_public_key.empty() || anchor_public_key.size() % 32 != 0)
     return std::unexpected(catalog_invalid(
-        "anchor public key must be exactly 32 bytes"));
+        "trusted anchors must be a non-empty multiple of 32 bytes"));
 
   // Minisign text format: comment line + one base64 line (72 bytes).
   std::string_view text{signature_file};
@@ -511,29 +511,34 @@ core::Status verify_catalog_signature(
     return std::unexpected(catalog_invalid(
         "signature file: base64 line must decode to exactly 72 bytes"));
 
-  std::array<std::byte, 32> key{};
-  for (int i = 0; i < 32; ++i)
-    key[static_cast<std::size_t>(i)] = anchor_public_key[static_cast<std::size_t>(i)];
   std::array<std::byte, 64> signature{};
   for (int i = 0; i < 64; ++i)
     signature[static_cast<std::size_t>(i)] = decoded[static_cast<std::size_t>(i)];
 
-  // Key id: SHA-512(anchor)[0:8] (M0 convention — see module comment).
-  const auto anchor_digest =
-      sha512(std::span<const std::byte>(key.data(), key.size()));
-  for (int i = 0; i < 8; ++i)
-    if (decoded[static_cast<std::size_t>(64 + i)] !=
-        anchor_digest[static_cast<std::size_t>(i)])
-      return std::unexpected(catalog_integrity(
-          "signature key id does not match the anchor public key"));
-
-  // ed25519_verify(public_key, message, signature) over the exact bytes.
-  if (!ed25519_verify(std::span<const std::byte>(key.data(), key.size()),
-                      catalog_bytes, signature))
-    return std::unexpected(
-        catalog_integrity("catalog signature verification failed"));
-
-  return {};
+  // Try each trusted anchor (a flat concatenation of 32-byte keys): the one
+  // whose SHA-512(key)[0:8] matches the minisig key id must verify the
+  // signature over the exact catalog bytes (M0 key-id convention). Any
+  // single verifying anchor succeeds; this is the embedded trusted-certificate
+  // LIST (cap.toolchain.anchor's embedded_anchors).
+  for (std::size_t off = 0; off < anchor_public_key.size(); off += 32) {
+    const std::span<const std::byte> key = anchor_public_key.subspan(off, 32);
+    const auto key_digest = sha512(key);
+    bool key_id_matches = true;
+    for (int i = 0; i < 8; ++i)
+      if (decoded[static_cast<std::size_t>(64 + i)] !=
+          key_digest[static_cast<std::size_t>(i)]) {
+        key_id_matches = false;
+        break;
+      }
+    if (!key_id_matches)
+      continue; // not this anchor's key id; try the next trusted key
+    if (!ed25519_verify(key, catalog_bytes, signature))
+      return std::unexpected(
+          catalog_integrity("catalog signature verification failed"));
+    return {}; // verified under a trusted anchor
+  }
+  return std::unexpected(catalog_integrity(
+      "signature key id does not match any trusted anchor"));
 }
 
 int compare_toolchain_versions(std::string_view a, std::string_view b) {

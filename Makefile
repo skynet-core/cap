@@ -59,6 +59,13 @@ BOOST_STAMP := $(BOOST_PREFIX)/.cap-boost-built
 # then fails closed. Production keys move to GitHub CI secrets before the
 # first public release (ADR-0028).
 CAP_TOOLCHAIN_ANCHOR := $(shell cat '$(BOOTSTRAP_ROOT)/toolchain-keys/anchor.pub' 2>/dev/null || true)
+# The LIST of trusted catalog-signing anchors (semicolon-separated 64-char
+# hex ed25519 public keys), embedded as CAP_TOOLCHAIN_ANCHORS_HEX. Defaults
+# to the single dev anchor; override (to add the toolchain-server key or
+# rotate) with e.g. `make CAP_TOOLCHAIN_ANCHORS_HEX=<hex1>;<hex2>`. cap
+# validates a catalog signature against ANY key in this list
+# (cap.toolchain.anchor::embedded_anchors → verify_catalog_signature).
+CAP_TOOLCHAIN_ANCHORS_HEX ?= $(CAP_TOOLCHAIN_ANCHOR)
 CAP_BOOTSTRAP_SRC ?= bootstrap/main.cpp
 CAP_BOOTSTRAP_BIN := $(BOOTSTRAP_ROOT)/bin/cap-bootstrap
 CAP_CORE_TESTS := \
@@ -175,7 +182,7 @@ bootstrap-dev:
 	    projects/cap-test/test.cppm \
 	    projects/cap-cli/toolchain_source.cppm projects/cap-cli/build_options.cppm projects/cap-cli/workspace_targets.cppm projects/cap-cli/pipeline.cppm projects/cap-cli/test_command.cppm projects/cap-cli/standalone.cppm projects/cap-cli/install_command.cppm projects/cap-cli/scaffold.cppm projects/cap-cli/toolchain_command.cppm; do \
 	    obj=$$(echo "$${src}" | sed 's|/|__|g'); obj=$${obj%.cppm}.o; \
-	    $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules '-DCAP_TOOLCHAIN_ANCHOR_HEX="$(CAP_TOOLCHAIN_ANCHOR)"' -isystem "$$boost_prefix/include" -x c++ -c '$(CURDIR)/'$$src -o "$$obj"; \
+	    $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules '-DCAP_TOOLCHAIN_ANCHOR_HEX="$(CAP_TOOLCHAIN_ANCHOR)"' '-DCAP_TOOLCHAIN_ANCHORS_HEX="$(CAP_TOOLCHAIN_ANCHORS_HEX)"' -isystem "$$boost_prefix/include" -x c++ -c '$(CURDIR)/'$$src -o "$$obj"; \
 	    set -- "$$@" "$$obj"; \
 	  done; \
 	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules -c '$(CURDIR)/projects/cap-cli/main.cpp' -o main.o; \
@@ -490,7 +497,7 @@ test-modules: prerequisites
 	@mkdir -p '$(TEST_MODULES_DIR)' '$(TEST_BIN)' '$(TEST_DIR)/scratch'
 	@cd '$(TEST_MODULES_DIR)' && for src in $(CAP_TEST_MODULES); do \
 	  obj=$$(echo "$$src" | sed -e 's|^projects/||' -e 's|/|__|g' -e 's|\.cppm$$|.o|'); \
-	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules '-DCAP_TOOLCHAIN_ANCHOR_HEX="$(CAP_TOOLCHAIN_ANCHOR)"' -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/'$$src -o "$$obj" || exit 1; \
+	  $(CXX) -std=c++26 -Wall -Wextra -Werror -fmodules '-DCAP_TOOLCHAIN_ANCHOR_HEX="$(CAP_TOOLCHAIN_ANCHOR)"' '-DCAP_TOOLCHAIN_ANCHORS_HEX="$(CAP_TOOLCHAIN_ANCHORS_HEX)"' -isystem '$(BOOST_INC)' -x c++ -c '$(CURDIR)/'$$src -o "$$obj" || exit 1; \
 	done
 	@echo 'test-modules: built $(words $(CAP_TEST_MODULES)) module interfaces in $(TEST_MODULES_DIR)'
 

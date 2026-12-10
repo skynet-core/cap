@@ -120,7 +120,7 @@ core::Result<SelectedToolchain> provision_pinned(
     const std::string &tar_tool, const std::string &zstd_tool,
     const core::IFileSystem &filesystem, const core::IProcessRunner &runner,
     const IStoreIo &io) {
-  if (anchor.size() != 32)
+  if (anchor.empty() || anchor.size() % 32 != 0)
     return std::unexpected(provision_invalid(
         "no trust anchor: cannot verify the archive catalog"));
   if (archive_dir.empty() || archive_dir.front() != '/' ||
@@ -197,7 +197,7 @@ core::Result<SelectedToolchain> provision_latest_stable(
     const std::string &zstd_tool, const std::string &curl_binary,
     const core::IFileSystem &filesystem, const core::IProcessRunner &runner,
     const IStoreIo &io) {
-  if (anchor.size() != 32)
+  if (anchor.empty() || anchor.size() % 32 != 0)
     return std::unexpected(provision_invalid(
         "no trust anchor: cannot verify the archive catalog"));
 

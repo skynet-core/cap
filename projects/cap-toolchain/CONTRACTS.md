@@ -91,9 +91,16 @@ relative, NUL-free, no `..`, resolving inside the archive root. The
 catalog is signed **ed25519 in minisign format**: a companion
 `catalog.toml.minisig` with exactly two lines — an untrusted comment and a
 base64 payload decoding to 72 bytes (64-byte signature + 8-byte key id) —
-covering the exact `catalog.toml` bytes. cap verifies with its embedded
-trust anchor (M0: the dev public key); the file's key id MUST equal the
-embedded key's id. Any signature or key-id failure: `integrity_failure`.
+covering the exact `catalog.toml` bytes. cap verifies against a **list**
+of embedded trusted ed25519 anchors (amendment 2026-12-10: the build injects
+`CAP_TOOLCHAIN_ANCHORS_HEX`, a semicolon-separated list of 64-char hex
+public keys; M0's single dev key is simply a one-element list, and an absent
+list falls back to the single legacy `CAP_TOOLCHAIN_ANCHOR_HEX`). The file's
+key id MUST equal `SHA-512(key)[0:8]` for ANY key in the list, and the
+signature MUST verify under that same key. Any signature or key-id failure:
+`integrity_failure`; an empty/malformed list fails closed (`invalid_input`).
+This lets cap trust several signers at once (e.g. the dev key plus the
+toolchain-server key) and supports key rotation.
 
 #### M0 verification order (strict, frozen)
 **Catalog signature → catalog parse/validate → per-bundle archive SHA-256

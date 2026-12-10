@@ -157,7 +157,7 @@ core::Result<ToolchainCommandOutput> toolchain_install(
     const std::string &zstd_tool, const core::IFileSystem &filesystem,
     const core::IProcessRunner &runner,
     const cap::toolchain::IStoreIo &io) {
-  if (anchor.size() != 32)
+  if (anchor.empty() || anchor.size() % 32 != 0)
     return std::unexpected(toolchain_cmd_invalid(
         "no trust anchor: this cap build has no embedded toolchain anchor "
         "(build with .bootstrap/toolchain-keys/anchor.pub present)"));
@@ -298,7 +298,7 @@ core::Result<ToolchainCommandOutput> run_toolchain_command(
     if (!root)
       return std::unexpected(root.error());
     return toolchain_install(resolve_path(archive_dir), resolve_path(*root),
-                             cap::toolchain::embedded_anchor(), tar_tool,
+                             cap::toolchain::embedded_anchors(), tar_tool,
                              zstd_tool, filesystem, runner, io);
   }
   return std::unexpected(toolchain_cmd_invalid(
