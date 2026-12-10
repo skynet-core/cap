@@ -85,7 +85,7 @@ reflection-probe: prerequisites
 	@'$(BOOTSTRAP_ROOT)/probes/reflection-probe'
 	@printf 'reflection-probe: pinned compiler supports C++26 reflection (^^T syntax, -freflection)\n'
 
-.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host toolchain-m0-driver core-test sanitize core-coverage coverage-corpus test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
+.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host toolchain-m0-driver core-test sanitize sanitize-toolchain core-coverage coverage-corpus test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler profile-core profile-parser
 help:
 	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host core-test sanitize core-coverage test-modules test check coverage bench bench-core bench-parser profile profile-core profile-parser install clean'
 prerequisites:
@@ -260,6 +260,53 @@ sanitize: prerequisites
 	  fi; \
 	done
 	@printf '%s\n' "sanitize: ASan+UBSan+LeakSanitizer (all $(words $(CAP_CORE_TESTS)) suites) and TSan passed." "sanitize: TSan scope: $(CAP_CORE_TSAN_TESTS); digest_test and primitives_test not run (single-threaded); process_test not run (uninstrumented children)." 'sanitize: MSan not run (no fully instrumented dependencies).'
+
+# cap-toolchain sanitizer job (ADR-0028 milestone exit gate: "sanitizer
+# jobs where supported"). The cap-toolchain lifecycle modules import a
+# cap-core subset, so the job precompiles the transitive closure (6
+# cap-core + 6 cap-toolchain modules) in TOPOLOGICAL order — each module's
+# imports are precompiled before it — then builds+runs the six pure-logic
+# suites under ASan+UBSan+LSan. TSan is NOT run: the cap-toolchain stack is
+# single-threaded (no threads/async/mutex — verified by grep), so there are
+# no concurrent paths to race-check. store/capabilities spawn uninstrumented
+# subprocesses (tar/zstd/compiler); ASan instruments the parent only, which
+# is the supported configuration (cf. the cap-core process_test TSan note).
+CAP_TC_SAN_MODULES := \
+  cap.core.diagnostic:projects/cap-core/diagnostic.cppm \
+  cap.core.stop_token:projects/cap-core/stop_token.cppm \
+  cap.core.sync:projects/cap-core/sync.cppm \
+  cap.toolchain.ed25519:projects/cap-toolchain/ed25519.cppm \
+  cap.core.digest:projects/cap-core/digest.cppm \
+  cap.core.filesystem:projects/cap-core/filesystem.cppm \
+  cap.toolchain.bundle:projects/cap-toolchain/bundle.cppm \
+  cap.core.process:projects/cap-core/process.cppm \
+  cap.toolchain.catalog:projects/cap-toolchain/catalog.cppm \
+  cap.toolchain.archive:projects/cap-toolchain/archive.cppm \
+  cap.toolchain.capabilities:projects/cap-toolchain/capabilities.cppm \
+  cap.toolchain.store:projects/cap-toolchain/store.cppm
+
+CAP_TC_SAN_SUITES := ed25519 bundle catalog archive store capabilities
+
+sanitize-toolchain: prerequisites
+	@command -v $(CLANG) >/dev/null || { echo 'ERROR: pinned clang not found at $(CLANG)' >&2; exit 1; }
+	@mkdir -p '$(BOOTSTRAP_ROOT)/sanitize' '$(BOOTSTRAP_ROOT)/modules/clang-tc-asan'
+	@for pair in $(CAP_TC_SAN_MODULES); do \
+	  name=$${pair%%:*}; src=$${pair##*:}; \
+	  $(CLANG) -std=c++26 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fprebuilt-module-path='$(BOOTSTRAP_ROOT)/modules/clang-tc-asan' --precompile $$src -o '$(BOOTSTRAP_ROOT)/modules/clang-tc-asan/'$$name.pcm || exit 1; \
+	  $(CLANG) -std=c++26 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fprebuilt-module-path='$(BOOTSTRAP_ROOT)/modules/clang-tc-asan' -c '$(BOOTSTRAP_ROOT)/modules/clang-tc-asan/'$$name.pcm -o '$(BOOTSTRAP_ROOT)/modules/clang-tc-asan/'$$name.o || exit 1; \
+	done
+	@tc_obj=''; for pair in $(CAP_TC_SAN_MODULES); do name=$${pair%%:*}; tc_obj="$$tc_obj $(BOOTSTRAP_ROOT)/modules/clang-tc-asan/$$name.o"; done; \
+	for suite in $(CAP_TC_SAN_SUITES); do \
+	  $(CLANG) -std=c++26 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fprebuilt-module-path='$(BOOTSTRAP_ROOT)/modules/clang-tc-asan' 'projects/cap-toolchain/tests/'$$suite'_test.cpp' $$tc_obj -o "$(BOOTSTRAP_ROOT)/sanitize/asan-tc-$$suite" || exit 1; \
+	done
+	@tar_tool=$$(command -v tar); zstd_tool=$$(command -v zstd); \
+	"$(BOOTSTRAP_ROOT)/sanitize/asan-tc-ed25519"; \
+	"$(BOOTSTRAP_ROOT)/sanitize/asan-tc-bundle"; \
+	"$(BOOTSTRAP_ROOT)/sanitize/asan-tc-catalog"; \
+	"$(BOOTSTRAP_ROOT)/sanitize/asan-tc-archive"; \
+	"$(BOOTSTRAP_ROOT)/sanitize/asan-tc-store" "$$tar_tool" "$$zstd_tool"; \
+	"$(BOOTSTRAP_ROOT)/sanitize/asan-tc-capabilities" '$(CXX)' '$(CLANG)'
+	@printf '%s\n' "sanitize-toolchain: ASan+UBSan+LeakSanitizer passed for $(words $(CAP_TC_SAN_SUITES)) cap-toolchain suites (ed25519, bundle, catalog, archive, store, capabilities)." "sanitize-toolchain: TSan not run — the cap-toolchain lifecycle is single-threaded (no threads/async/mutex)." "sanitize-toolchain: store/capabilities spawn uninstrumented subprocesses (tar/zstd/compiler); ASan instruments the parent only."
 
 # Module coverage: instrumented -fprofile-arcs build, gcovr report,
 # no-regression baseline gate (projects/cap-core/COVERAGE-WAIVER.md).
@@ -707,7 +754,7 @@ test: test-core test-bootstrap test-manifest test-workspace test-toolchain test-
 
 check: test test-stress-tsan
 	@sh tools/checks/no-blocking-sync.sh
-	@printf 'check: local tests complete. Sanitizer/coverage jobs today cover cap-core only (make sanitize, make core-coverage); whole-module extension is pending under GOAL-linux-pm-release.md G1+.\n'
+	@printf 'check: local tests complete. Sanitizer jobs: cap-core (make sanitize) and the cap-toolchain pure-logic suites (make sanitize-toolchain); coverage jobs still cover cap-core only (make core-coverage) — whole-module coverage extension is pending under GOAL-linux-pm-release.md G1+.\n'
 
 bench: bench-core bench-parser bench-scheduler
 
