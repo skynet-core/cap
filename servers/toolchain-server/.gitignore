@@ -1,1 +1,5 @@
 /target
+# Dev PKI + signing material (private keys — never commit; regenerate with
+# pki/gen-pki.sh). Production PKI is owner infrastructure.
+/pki/certs/
+/certs/
