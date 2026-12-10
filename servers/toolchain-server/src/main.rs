@@ -252,8 +252,11 @@ async fn main() -> anyhow::Result<()> {
     let serve_tls = RustlsConfig::from_pem_file(&cert, &key).await?;
 
     // mTLS upload listener (client cert mandatory; POST /upload signs+stores).
+    // Toolchain bundles are hundreds of MB, so the request-body limit is
+    // lifted for this route; uploaders are trusted (client cert required).
     let upload_app = Router::new()
         .route("/upload", post(upload))
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .with_state(state);
     let upload_tls = RustlsConfig::from_config(build_mtls_config(&cert, &key, &ca)?);
 
