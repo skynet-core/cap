@@ -282,6 +282,65 @@ int main() {
   assert(sha_checks == 5);
   assert(mul_checks == 120);
   assert(verify_checks == 11);
+
+  // --- Crafted rejection cases: structured decode/verify rejection paths
+  // with malformed-but-structured inputs (all must return false). Field
+  // constants: p LE = "ed"+ff*30+"7f"; p-1 LE = "ec"+ff*30+"7f"; y=1 LE =
+  // "01"+00*31. ---
+  {
+    const std::vector<std::byte> pk = from_hex(
+        "111b35dfd17f65ff268bf4751bf441661cc0297548bfc59793f2d731878755b6");
+    const std::vector<std::byte> valid_sig = from_hex(
+        "0846c5b21f59fd73421031ab6b9850501c283d877fdda1ddf76092174336794f69"
+        "eec521d2a169925d75641c6918c4174d7dd7c74ac0b875dff028d40a8cf50b");
+    const std::vector<std::byte> empty_msg;
+    const std::span<const std::byte> pk_span(pk);
+    // Sanity: the unmodified vector verifies.
+    assert(cap::toolchain::ed25519_verify(
+        pk_span, empty_msg, std::span<const std::byte>(valid_sig)));
+
+    // Bad lengths.
+    assert(!cap::toolchain::ed25519_verify(
+        std::span(pk.begin(), pk.end() - 1), empty_msg,
+        std::span<const std::byte>(valid_sig)));
+    assert(!cap::toolchain::ed25519_verify(
+        pk_span, empty_msg,
+        std::span(valid_sig.begin(), valid_sig.end() - 1)));
+
+    // s >= L (all-0xFF scalar): canonical-scalar rejection.
+    {
+      std::vector<std::byte> sig = valid_sig;
+      for (int i = 32; i < 64; ++i)
+        sig[static_cast<std::size_t>(i)] = std::byte{0xFF};
+      assert(!cap::toolchain::ed25519_verify(
+          pk_span, empty_msg, std::span<const std::byte>(sig)));
+    }
+    // R encoding with y = p (>= p): decode rejects.
+    assert(!cap::toolchain::ed25519_verify(
+        pk_span, empty_msg,
+        std::span<const std::byte>(from_hex(
+            "ed" + std::string(60, 'f') + "7f" +
+            std::string(64, '0')))));
+    // R = identity encoding (y=1, sign 0): the x2==0 decode path succeeds;
+    // the verification equation then fails ([0]B != [k]A).
+    assert(!cap::toolchain::ed25519_verify(
+        pk_span, empty_msg,
+        std::span<const std::byte>(
+            from_hex("01" + std::string(62, '0') + std::string(64, '0')))));
+    // R = identity encoding with the sign bit set: non-canonical x=0 reject.
+    assert(!cap::toolchain::ed25519_verify(
+        pk_span, empty_msg,
+        std::span<const std::byte>(
+            from_hex("01" + std::string(60, '0') + "80" +
+                     std::string(64, '0')))));
+    // R = 2-torsion point (y = p-1): x2==0 path, on-curve; equation fails.
+    assert(!cap::toolchain::ed25519_verify(
+        pk_span, empty_msg,
+        std::span<const std::byte>(from_hex(
+            "ec" + std::string(60, 'f') + "7f" +
+            std::string(64, '0')))));
+  }
+
   std::printf("cap-toolchain ed25519: %d sha512 + %d field-mul + %d verify "
               "vectors passed\n", sha_checks, mul_checks, verify_checks);
   return 0;

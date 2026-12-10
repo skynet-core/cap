@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -347,6 +348,72 @@ int main(int argc, char **argv) {
     const std::vector<std::string_view> a4{"list", "--wat"};
     auto r4 = cap::cli::run_toolchain_command(a4);
     assert(!r4.has_value());
+  }
+
+  // --- 10. CLI entry paths (run_toolchain_command) ---
+  {
+    // list via the --store flag.
+    const std::vector<std::string_view> a{"list", "--store", store};
+    auto r = cap::cli::run_toolchain_command(a);
+    assert(r.has_value());
+    bool saw = false;
+    for (const auto &line : r->lines)
+      if (line.find(bundle_sha) != std::string::npos)
+        saw = true;
+    assert(saw);
+  }
+  {
+    // list via the CAP_TOOLCHAIN_STORE environment.
+    setenv("CAP_TOOLCHAIN_STORE", store.c_str(), 1);
+    const std::vector<std::string_view> a{"list"};
+    auto r = cap::cli::run_toolchain_command(a);
+    assert(r.has_value());
+    unsetenv("CAP_TOOLCHAIN_STORE");
+  }
+  {
+    // list via the HOME fallback (~/.cap/toolchains, absent here).
+    const std::string fake_home = (work / "cli-home").string();
+    setenv("HOME", fake_home.c_str(), 1);
+    const std::vector<std::string_view> a{"list"};
+    auto r = cap::cli::run_toolchain_command(a);
+    assert(r.has_value());
+    bool note = false;
+    for (const auto &line : r->lines)
+      if (line == "(no toolchains installed)")
+        note = true;
+    assert(note);
+  }
+  {
+    // .staging-* entries are skipped; an invalid manifest reports inline.
+    fs::create_directories(store + "/.staging-fake");
+    write_file(store + "/" + std::string(64, 'a') + "/manifest.toml",
+               "garbage");
+    setenv("CAP_TOOLCHAIN_STORE", store.c_str(), 1);
+    const std::vector<std::string_view> a{"list"};
+    auto r = cap::cli::run_toolchain_command(a);
+    assert(r.has_value());
+    bool saw_invalid = false;
+    for (const auto &line : r->lines) {
+      assert(line.find(".staging-") == std::string::npos);
+      if (line.find("(invalid manifest)") != std::string::npos)
+        saw_invalid = true;
+    }
+    assert(saw_invalid);
+    unsetenv("CAP_TOOLCHAIN_STORE");
+  }
+  {
+    // install via the CLI entry: the test archive is signed with the TEST
+    // key while the binary's embedded anchor is the dev key (or absent in
+    // a keyless build) — the flow must fail closed with a structured
+    // diagnostic; which code depends on the build's anchor state, so both
+    // are accepted (the CLI parse/flow path is what this covers).
+    const std::vector<std::string_view> a{
+        "install", archive.string(), "--store",
+        (work / "cli-store").string()};
+    auto r = cap::cli::run_toolchain_command(a);
+    assert(!r.has_value());
+    assert(r.error().code == cap::core::ErrorCode::integrity_failure ||
+           r.error().code == cap::core::ErrorCode::invalid_input);
   }
 
   std::printf("cap-cli toolchain command: all checks passed\n");
