@@ -194,9 +194,11 @@ path    = "b.tar.zst"
     assert(invalid(entry("gcc", "16.x.1", "x86_64-linux-gnu", good_sha, "1",
                          "b.tar.zst"))
                .find("invalid version") != std::string::npos);
-    // target: unsupported triple.
+    // target: unsupported triple (riscv64 is not in the whitelist; the
+    // target check precedes the id check, so the builder's fixed id is
+    // irrelevant here).
     assert(invalid(
-               entry("gcc", "16.2.1", "aarch64-linux-gnu", good_sha, "1",
+               entry("gcc", "16.2.1", "riscv64-linux-gnu", good_sha, "1",
                      "b.tar.zst"))
                .find("unsupported target") != std::string::npos);
     // sha256: uppercase / 63 chars / non-hex char.
@@ -351,6 +353,47 @@ path    = "b.tar.zst"
                *multi, "clang", "x86_64-linux-gnu") == nullptr);
     assert(cap::toolchain::select_latest_stable(
                *multi, "gcc", "aarch64-linux-gnu") == nullptr);
+  }
+
+  // --- Cross-platform target whitelist (M0 amendment for the
+  // platform-default toolchain goal): every target cap.toolchain.host's
+  // default_toolchain_preference produces (linux→gcc, freebsd/macos→clang,
+  // windows→msvc, on x86_64 + aarch64) parses; an unknown target rejects. ---
+  {
+    const auto cat_for = [](std::string_view family, std::string_view version,
+                            std::string_view target) -> std::string {
+      const std::string id = std::string(family) + "-" + std::string(version) +
+                             "-" + std::string(target);
+      return std::string("catalog-version = 1\n\n[[toolchain]]\nid      = \"") +
+             id + "\"\nfamily  = \"" + std::string(family) +
+             "\"\nversion = \"" + std::string(version) + "\"\ntarget  = \"" +
+             std::string(target) +
+             "\"\nsha256  = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n"
+             "size    = 1\npath    = \"b.tar.zst\"\n";
+    };
+    const auto accepts = [&](std::string_view family,
+                             std::string_view target) {
+      auto r = cap::toolchain::parse_catalog(
+          cat_for(family, "1.0.0", target), "m.toml");
+      assert(r.has_value());
+      assert(r->entries.size() == 1);
+      assert(r->entries[0].target == target);
+    };
+    accepts("gcc", "x86_64-linux-gnu");
+    accepts("gcc", "x86_64-pc-linux-gnu");
+    accepts("gcc", "aarch64-linux-gnu");
+    accepts("clang", "x86_64-unknown-freebsd");
+    accepts("clang", "aarch64-unknown-freebsd");
+    accepts("clang", "x86_64-apple-darwin");
+    accepts("clang", "aarch64-apple-darwin");
+    accepts("msvc", "x86_64-pc-windows-msvc");
+    accepts("msvc", "aarch64-pc-windows-msvc");
+    // An unknown target rejects.
+    auto bad = cap::toolchain::parse_catalog(
+        cat_for("gcc", "1.0.0", "riscv64-linux-gnu"), "m.toml");
+    assert(!bad.has_value());
+    assert(bad.error().message.find("unsupported target") !=
+           std::string::npos);
   }
 
   std::printf("cap-toolchain catalog: all checks passed\n");

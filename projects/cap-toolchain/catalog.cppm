@@ -262,6 +262,39 @@ bool catalog_is_family(std::string_view s) {
   return true;
 }
 
+/// Supported target whitelist (M0 amendment 2026-12-10 for the
+/// platform-default toolchain goal). Covers the targets
+/// cap.toolchain.host's default_toolchain_preference produces for the
+/// goal's platforms — linux→gcc, freebsd/macos→clang, windows→msvc — on
+/// x86_64 and aarch64, plus the original M0 x86_64-linux-gnu /
+/// x86_64-pc-linux-gnu. An explicit whitelist (not a general triple
+/// grammar) keeps the frozen catalog contract tight; the catalog is
+/// signature-verified, so the whitelist is a defense-in-depth bound on
+/// what a remote may offer.
+/// @param[in] s std::string_view — Candidate target triple.
+/// @return bool — True when the target is supported.
+bool catalog_is_supported_target(std::string_view s) {
+  static const std::string_view k_supported[] = {
+      // Linux (gcc default).
+      "x86_64-linux-gnu",
+      "x86_64-pc-linux-gnu",
+      "aarch64-linux-gnu",
+      // FreeBSD (clang default).
+      "x86_64-unknown-freebsd",
+      "aarch64-unknown-freebsd",
+      // macOS (clang default).
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      // Windows (msvc default).
+      "x86_64-pc-windows-msvc",
+      "aarch64-pc-windows-msvc",
+  };
+  for (const std::string_view supported : k_supported)
+    if (s == supported)
+      return true;
+  return false;
+}
+
 /// Relative bundle path safety: non-empty, no leading '/', no '..', no
 /// backslash, no NUL.
 /// @param[in] s std::string_view — Candidate.
@@ -426,8 +459,7 @@ core::Result<Catalog> parse_catalog(std::string_view bytes,
     if (!catalog_is_version(entry.version))
       return std::unexpected(catalog_invalid(
           label + ": invalid version \"" + entry.version + "\""));
-    if (entry.target != "x86_64-linux-gnu" &&
-        entry.target != "x86_64-pc-linux-gnu")
+    if (!catalog_is_supported_target(entry.target))
       return std::unexpected(catalog_invalid(
           label + ": unsupported target \"" + entry.target + "\""));
     if (!catalog_is_hex_n(entry.sha256, 64))

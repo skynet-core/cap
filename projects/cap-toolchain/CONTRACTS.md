@@ -17,9 +17,10 @@ source-build pipeline, never for user projects.
 A toolchain identity is `(family, version, target)`. The canonical id is
 `family-version-target` (e.g. `gcc-16.2.1-x86_64-linux-gnu`). Validation at
 every boundary: `family` matches `[a-z][a-z0-9_-]*`; `version` is one or
-more dot-separated decimal components; `target` is exactly
-`x86_64-linux-gnu` or `x86_64-pc-linux-gnu` (the host probe's accepted
-triples; cross targets are M3). Violations are `invalid_input`.
+more dot-separated decimal components; `target` is one of the supported
+whitelist triples — M0: `x86_64-linux-gnu` / `x86_64-pc-linux-gnu`;
+extended 2026-12-10 by the platform-default-toolchain amendment (below).
+Violations are `invalid_input`.
 
 #### M0 bundle archive
 A bundle is a deterministic `.tar.zst` archive with the fixed layout
@@ -195,6 +196,33 @@ compiler errors (grounded: g++ 14 rejects -fmodules; clang 23 accepts
 -fmodules but rejects the GCC-specific -fdeps-* flags). SDK/system-library
 resolution already runs against the SELECTED toolchain (the build seam
 probes the resolved tools), completing M3's second half.
+
+#### Platform-default toolchain (amendment 2026-12-10)
+
+`cap new` / `cap init` provision the platform-default toolchain
+rustup-like. `cap.toolchain.host` adds `host_platform()` (compile-time
+OS/arch detection — the cap binary's own target, which works before any
+managed toolchain exists) and `default_toolchain_preference(os, arch)`
+mapping a platform to its default `(family, target)`: linux→gcc,
+freebsd/macos→clang, windows→msvc (x86_64/aarch64 only; else nullopt).
+`cap.toolchain.catalog` extends the target whitelist (see M0 identity
+above) to the triples that mapping produces and adds
+`compare_toolchain_versions` (dotted-numeric; missing trailing segment ==
+0) and `select_latest_stable` (the highest-version entry for an identity —
+"latest stable" with no pin). `cap.toolchain.archive` adds `HttpArchive`,
+an `IToolchainArchive` for an `http(s)://` remote base (curl, binary-safe
+stdout capture). `cap.toolchain.provision` adds `provision_latest_stable`
+(routes remote/local source, fetches+verifies+parses the signed catalog,
+selects latest-stable, installs via the frozen M0 lifecycle).
+`cap.cli.toolchain_source`'s `ensure_default_toolchain` orchestrates this
+for `cap new`/`init`: idempotent (a configured user default means
+"already available" → no provisioning), opt-in via `CAP_TOOLCHAIN_REMOTE`
+(silent when no remote and no default — scaffolding behavior is
+unchanged), writing the rustup-like user default (`~/.cap/config.toml
+[toolchain]`) and recording the project `.cap/config.local.toml`
+(cc/cxx/ar). Non-Linux platforms are mechanism + unit-tested; only
+Linux/gcc is qualified with a real remote download (no FreeBSD/macOS/
+Windows hosts or bundles exist in this environment).
 
 ### M1 local host probe (`cap.toolchain.host`)
 `HostTools` owns absolute executable paths for C compiler, C++ compiler, and archiver. `HostToolchain` owns those tools and their verified common host triple. `probe_host_toolchain(tools, runner)` is pure orchestration over an injected `cap::core::IProcessRunner`: direct argv only, empty environment allowlist, bounded 10-second invocations, no filesystem mutation/network/PATH lookup/install. It queries both GCC drivers with `-dumpmachine`, requiring exactly one newline-terminated line equal to `x86_64-linux-gnu` or `x86_64-pc-linux-gnu` and equal between drivers. It validates tool paths as absolute and NUL-free. The archiver is checked using `--version` (success status and nonempty output); GNU ar wrapper dependencies are outside this probe. Failures return structured diagnostics with tool/operation context. This is host identification only, not cross-compilation, authenticity, SDK resolution, or an action environment contract.
