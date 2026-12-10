@@ -345,3 +345,23 @@ no data races under TSan.
   BEFORE the module `import`s (importing first re-emits the module's
   global-module-fragment standard headers and collides with the
   textual includes). TSan reports abort the run (nonzero exit).
+
+## Default toolchain resolution when unconfigured (amendment 2026-12-10)
+
+`resolve_project_toolchain` no longer leaves a project without any
+toolchain configuration unresolved. When a project has no `cap-toolchain.toml`
+pin, no user default (`~/.cap/config.toml [toolchain]`), no
+`.cap/config.local.toml`/`.cap/config.toml` `[toolchain]` tools and no
+`--cc`/`--cxx`/`--ar` flags, cap resolves the platform DEFAULT toolchain:
+`host_platform()` + `default_toolchain_preference` give the host
+`(family, target)`; `cap.toolchain.store::select_installed_default` picks
+the highest-version installed match; when nothing matches and
+`CAP_TOOLCHAIN_REMOTE` is set, `provision_latest_stable` fetches, verifies
+(signature against the embedded anchor list + digest) and installs the
+latest stable before selection. A corrupted/ambiguous store entry is
+surfaced, not auto-fixed (the M1 rule). Unresolvable defaults (unknown
+platform, no store, nothing installed, no remote) keep the previous
+behavior: tools stay nullopt and the caller reports the not-configured
+diagnostic. Explicit flags and configured tools always win over the
+default. Rationale: rustup-like UX — an unconfigured project must build
+with the host default, never fail for lack of configuration.

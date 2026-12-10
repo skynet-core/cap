@@ -231,6 +231,18 @@ unchanged), writing the rustup-like user default (`~/.cap/config.toml
 Linux/gcc is qualified with a real remote download (no FreeBSD/macOS/
 Windows hosts or bundles exist in this environment).
 
+#### Default selection without a pin (amendment 2026-12-10)
+
+`cap.toolchain.store` adds `select_installed_default(store_root, family,
+target, ...)`: like `select_installed_toolchain` but matching `(family,
+target)` only and picking the highest version (`compare_toolchain_versions`;
+numeric segment compare). Same scan (top-level digest directories,
+`.staging-*` skipped), same diagnostics (zero matches → `missing_resource`;
+several entries sharing the highest version → `invalid_input` ambiguous,
+reported before completeness; an incomplete `bin/` → `integrity_failure`).
+It backs the unconfigured-project default resolution in
+`cap.cli.toolchain_source` (see the cap-cli contract).
+
 ### M1 local host probe (`cap.toolchain.host`)
 `HostTools` owns absolute executable paths for C compiler, C++ compiler, and archiver. `HostToolchain` owns those tools and their verified common host triple. `probe_host_toolchain(tools, runner)` is pure orchestration over an injected `cap::core::IProcessRunner`: direct argv only, empty environment allowlist, bounded 10-second invocations, no filesystem mutation/network/PATH lookup/install. It queries both GCC drivers with `-dumpmachine`, requiring exactly one newline-terminated line equal to `x86_64-linux-gnu` or `x86_64-pc-linux-gnu` and equal between drivers. It validates tool paths as absolute and NUL-free. The archiver is checked using `--version` (success status and nonempty output); GNU ar wrapper dependencies are outside this probe. Failures return structured diagnostics with tool/operation context. This is host identification only, not cross-compilation, authenticity, SDK resolution, or an action environment contract.
 

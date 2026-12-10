@@ -464,6 +464,51 @@ core::Result<ToolchainSource> resolve_project_toolchain(
     // The tools came from the managed store, not from config.
     src->config_path = std::nullopt;
   }
+  // No identity (no pin, no user default) and no tools from config or
+  // flags: resolve the platform DEFAULT toolchain — the installed default
+  // for the host (family, target), else the remote latest stable when an
+  // archive source is configured. Unresolvable (unknown platform, no
+  // store, nothing installed, no remote) leaves the tools nullopt and the
+  // caller reports the not-configured diagnostic.
+  if (!fam.has_value() && flag_cc.empty() && flag_cxx.empty() &&
+      flag_ar.empty() && !src->cc.has_value() && !src->cxx.has_value() &&
+      !src->ar.has_value()) {
+    const auto platform = cap::toolchain::host_platform();
+    const auto pref = cap::toolchain::default_toolchain_preference(
+        platform.os, platform.arch);
+    if (pref.has_value()) {
+      auto store_root = default_store_root();
+      if (store_root) {
+        auto selected = cap::toolchain::select_installed_default(
+            *store_root, pref->family, pref->target, filesystem, io);
+        if (!selected) {
+          const bool missing =
+              selected.error().code == core::ErrorCode::missing_resource;
+          const char *remote = std::getenv("CAP_TOOLCHAIN_REMOTE");
+          if (missing && remote != nullptr && *remote != '\0') {
+            auto provisioned = cap::toolchain::provision_latest_stable(
+                remote, *store_root, pref->family, pref->target,
+                cap::toolchain::embedded_anchors(), "/usr/bin/tar",
+                "/usr/bin/zstd", "/usr/bin/curl", filesystem, runner, io);
+            if (!provisioned)
+              return std::unexpected(provisioned.error());
+            selected = std::move(provisioned);
+          } else if (!missing) {
+            // A corrupted/ambiguous store entry is surfaced, not auto-fixed
+            // (same rule as the pinned path above).
+            return std::unexpected(selected.error());
+          }
+        }
+        if (selected) {
+          src->cc = selected->cc;
+          src->cxx = selected->cxx;
+          src->ar = selected->ar;
+          // The tools came from the default, not from config.
+          src->config_path = std::nullopt;
+        }
+      }
+    }
+  }
   // Explicit flags win over the pin and config.
   if (!flag_cc.empty())
     src->cc = std::string(flag_cc);

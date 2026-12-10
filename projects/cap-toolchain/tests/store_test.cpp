@@ -434,6 +434,93 @@ int main(int argc, char **argv) {
     assert(!fio.exists(store_root + "/" + digest1));
   }
 
+  // --- select_installed_default: highest version per (family, target) ---
+  {
+    const std::string dstore = (work / "default-store").string();
+
+    /// Hand-craft one store entry (digest dir + manifest + tools).
+    auto make_entry = [&](const std::string &digest,
+                          const std::string &family,
+                          const std::string &version) {
+      const fs::path entry = fs::path(dstore) / digest;
+      fs::create_directories(entry / "bin");
+      const std::string hex64(64, 'a');
+      write_file(entry / "manifest.toml",
+                 "manifest-version = 1\n\n[toolchain]\nfamily = \"" + family +
+                     "\"\nversion = \"" + version +
+                     "\"\ntarget = \"x86_64-linux-gnu\"\n\n[source]\n"
+                     "upstream-url = \"https://example.com/x.tar.xz\"\n"
+                     "upstream-commit = \"" + hex64.substr(0, 40) +
+                     "\"\n\n[components]\ncc = \"" + hex64 +
+                     "\"\ncxx = \"" + hex64 + "\"\nar = \"" + hex64 + "\"\n");
+      write_file(entry / "bin/cc", "#!/bin/sh\n");
+      write_file(entry / "bin/cxx", "#!/bin/sh\n");
+      write_file(entry / "bin/ar", "#!/bin/sh\n");
+    };
+
+    // --- missing store root -> missing_resource ---
+    {
+      auto r = cap::toolchain::select_installed_default(
+          dstore, "gcc", "x86_64-linux-gnu", filesystem, io);
+      assert(!r.has_value());
+      assert(r.error().code == cap::core::ErrorCode::missing_resource);
+    }
+
+    // --- a wrong family never matches ---
+    make_entry(std::string(64, 'a'), "clang", "1.0.0");
+    {
+      auto r = cap::toolchain::select_installed_default(
+          dstore, "gcc", "x86_64-linux-gnu", filesystem, io);
+      assert(!r.has_value());
+      assert(r.error().code == cap::core::ErrorCode::missing_resource);
+    }
+
+    // --- the highest version for (family, target) wins (numeric segment
+    //     compare: 16.10.0 > 16.2.0) ---
+    make_entry(std::string(64, 'b'), "gcc", "16.1.0");
+    make_entry(std::string(64, 'c'), "gcc", "16.2.0");
+    make_entry(std::string(64, 'd'), "gcc", "16.10.0");
+    {
+      auto r = cap::toolchain::select_installed_default(
+          dstore, "gcc", "x86_64-linux-gnu", filesystem, io);
+      assert(r.has_value());
+      assert(r->digest == std::string(64, 'd'));
+      assert(r->root == dstore + "/" + std::string(64, 'd'));
+      assert(r->cc == r->root + "/bin/cc");
+      assert(r->cxx == r->root + "/bin/cxx");
+      assert(r->ar == r->root + "/bin/ar");
+    }
+
+    // --- a different target never matches ---
+    {
+      auto r = cap::toolchain::select_installed_default(
+          dstore, "gcc", "aarch64-linux-gnu", filesystem, io);
+      assert(!r.has_value());
+      assert(r.error().code == cap::core::ErrorCode::missing_resource);
+    }
+
+    // --- ambiguous: two entries at the highest version -> invalid_input
+    //     (ambiguity is reported before completeness) ---
+    make_entry(std::string(64, 'e'), "gcc", "16.10.0");
+    fs::remove(fs::path(dstore) / std::string(64, 'e') / "bin/ar");
+    {
+      auto r = cap::toolchain::select_installed_default(
+          dstore, "gcc", "x86_64-linux-gnu", filesystem, io);
+      assert(!r.has_value());
+      assert(r.error().code == cap::core::ErrorCode::invalid_input);
+      assert(r.error().message.find("ambiguous") != std::string::npos);
+    }
+
+    // --- the lone highest-version entry is incomplete -> integrity_failure ---
+    fs::remove_all(fs::path(dstore) / std::string(64, 'd'));
+    {
+      auto r = cap::toolchain::select_installed_default(
+          dstore, "gcc", "x86_64-linux-gnu", filesystem, io);
+      assert(!r.has_value());
+      assert(r.error().code == cap::core::ErrorCode::integrity_failure);
+    }
+  }
+
   std::printf("cap-toolchain store: all checks passed\n");
   return 0;
 }

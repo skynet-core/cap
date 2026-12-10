@@ -169,14 +169,35 @@ int main(int argc, char **argv) {
   assert(r && r->all_passed && r->lines.size() == 1 &&
          r->lines[0] == "(no test targets)");
 
-  // --- No --cxx flag and no config: the not-configured diagnostic. ---
-  const fs::path noconf_ws = root / "noconf";
-  write_file(noconf_ws / "cap.toml", workspace_manifest());
-  write_file(noconf_ws / "app" / "cap.toml", app_manifest());
-  write_file(noconf_ws / "app" / "ok_test.cpp", k_pass);
-  r = call({"--manifest-path", noconf_ws.string()});
-  assert(!r &&
-         r.error().message.find("not configured") != std::string::npos);
+  // --- No --cxx flag, no config and no resolvable default: the
+  //     not-configured diagnostic. Hermetic environment (empty store,
+  //     no remote, no user default): with the M2+ platform-default
+  //     fallback, "not configured" only surfaces when the default
+  //     cannot be resolved, so the host's real store must not leak in. ---
+  {
+    const char *saved_home = getenv("HOME");
+    const char *saved_store = getenv("CAP_TOOLCHAIN_STORE");
+    const fs::path bare_home = root / "bare-home";
+    fs::create_directories(bare_home);
+    setenv("HOME", bare_home.string().c_str(), 1);
+    setenv("CAP_TOOLCHAIN_STORE", (root / "empty-store").string().c_str(), 1);
+    unsetenv("CAP_TOOLCHAIN_REMOTE");
+    const fs::path noconf_ws = root / "noconf";
+    write_file(noconf_ws / "cap.toml", workspace_manifest());
+    write_file(noconf_ws / "app" / "cap.toml", app_manifest());
+    write_file(noconf_ws / "app" / "ok_test.cpp", k_pass);
+    r = call({"--manifest-path", noconf_ws.string()});
+    assert(!r &&
+           r.error().message.find("not configured") != std::string::npos);
+    if (saved_home != nullptr)
+      setenv("HOME", saved_home, 1);
+    else
+      unsetenv("HOME");
+    if (saved_store != nullptr)
+      setenv("CAP_TOOLCHAIN_STORE", saved_store, 1);
+    else
+      unsetenv("CAP_TOOLCHAIN_STORE");
+  }
 
   fs::remove_all(root);
   std::printf("cap-cli: test command checks passed\n");

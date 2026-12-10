@@ -16,6 +16,7 @@
 import cap.core.diagnostic;
 import cap.core.filesystem;
 import cap.core.process;
+import cap.toolchain.host;
 import cap.toolchain.store;
 import cap.cli.toolchain_source;
 
@@ -526,6 +527,94 @@ int main() {
     assert(!r.has_value());
     assert(r.error().code == cap::core::ErrorCode::invalid_input);
     setenv("HOME", default_home.string().c_str(), 1);
+  }
+
+  // === M2+: platform-default fallback (no pin, no user default, no
+  // config tools, no flags -> resolve the host's default toolchain) ===
+  {
+    // A home with no ~/.cap/config.toml: no identity is configured.
+    const fs::path bare_home = fs::path(root) / "bare-home";
+    setenv("HOME", bare_home.string().c_str(), 1);
+    unsetenv("CAP_TOOLCHAIN_REMOTE");
+    unsetenv("CAP_TOOLCHAIN_ARCHIVE");
+    const std::string fb_store = (fs::path(root) / "fallback-store").string();
+    setenv("CAP_TOOLCHAIN_STORE", fb_store.c_str(), 1);
+
+    // The host's default preference (gcc on linux/x86_64, clang on
+    // freebsd/macos, ...); the test hosts are all supported platforms.
+    const auto platform = cap::toolchain::host_platform();
+    const auto pref = cap::toolchain::default_toolchain_preference(
+        platform.os, platform.arch);
+    assert(pref.has_value());
+
+    /// Hand-craft one installed store entry for the host's target.
+    auto make_entry = [&](const std::string &digest,
+                          const std::string &family,
+                          const std::string &version) {
+      const fs::path entry = fs::path(fb_store) / digest;
+      fs::create_directories(entry / "bin");
+      const std::string hex64(64, 'a');
+      write(entry / "manifest.toml",
+            "manifest-version = 1\n\n[toolchain]\nfamily = \"" + family +
+                "\"\nversion = \"" + version +
+                "\"\ntarget = \"" + pref->target + "\"\n\n[source]\n"
+                "upstream-url = \"https://example.com/x.tar.xz\"\n"
+                "upstream-commit = \"" + hex64.substr(0, 40) +
+                "\"\n\n[components]\ncc = \"" + hex64 +
+                "\"\ncxx = \"" + hex64 + "\"\nar = \"" + hex64 + "\"\n");
+      write(entry / "bin/cc", "#!/bin/sh\n");
+      write(entry / "bin/cxx", "#!/bin/sh\n");
+      write(entry / "bin/ar", "#!/bin/sh\n");
+    };
+
+    const fs::path bare_project = fs::path(root) / "bare-project";
+    fs::create_directories(bare_project);
+
+    // --- nothing installed, no remote -> tools stay nullopt (the
+    //     caller's not-configured diagnostic still applies) ---
+    {
+      auto r = cap::cli::resolve_project_toolchain(
+          bare_project.string(), "", "", "", filesystem, store_io, runner);
+      assert(r.has_value());
+      assert(!r->cc.has_value() && !r->cxx.has_value() &&
+             !r->ar.has_value());
+    }
+
+    // --- installed defaults -> the highest version for the host's
+    //     (family, target) wins; a wrong-family entry never matches ---
+    make_entry(std::string(64, 'a'), pref->family, "1.0.0");
+    make_entry(std::string(64, 'b'), "clang", "99.0.0");
+    make_entry(std::string(64, 'c'), pref->family, "2.0.0");
+    {
+      auto r = cap::cli::resolve_project_toolchain(
+          bare_project.string(), "", "", "", filesystem, store_io, runner);
+      assert(r.has_value());
+      const std::string chosen = fb_store + "/" + std::string(64, 'c');
+      assert(r->cc && *r->cc == chosen + "/bin/cc");
+      assert(r->cxx && *r->cxx == chosen + "/bin/cxx");
+      assert(r->ar && *r->ar == chosen + "/bin/ar");
+      assert(!r->config_path.has_value()); // tools came from the default
+    }
+
+    // --- explicit flags still win over the resolved default ---
+    {
+      auto r = cap::cli::resolve_project_toolchain(
+          bare_project.string(), "/flag-cc", "", "", filesystem, store_io,
+          runner);
+      assert(r.has_value());
+      assert(r->cc && *r->cc == "/flag-cc");
+    }
+
+    // --- ambiguous default (two entries at the highest version) is
+    //     surfaced, not silently resolved ---
+    make_entry(std::string(64, 'd'), pref->family, "2.0.0");
+    {
+      auto r = cap::cli::resolve_project_toolchain(
+          bare_project.string(), "", "", "", filesystem, store_io, runner);
+      assert(!r.has_value());
+      assert(r.error().code == cap::core::ErrorCode::invalid_input);
+      assert(r.error().message.find("ambiguous") != std::string::npos);
+    }
   }
 
   std::printf("cap-cli toolchain source: all checks passed\n");
