@@ -62,6 +62,16 @@ int main() {
   char *root = mkdtemp(tmpl);
   assert(root != nullptr);
   assert(chdir(root) == 0);
+  // Isolate HOME and clear CAP_TOOLCHAIN_REMOTE so the default-toolchain
+  // orchestration (ensure_default_toolchain) is hermetic: it depends on
+  // neither the host's ~/.cap/config.toml nor a configured remote. With no
+  // remote and no user default, provisioning stays silent and the scaffold
+  // report is exactly its two lines (created/initialized + manifest).
+  char home_tmpl[] = "/tmp/cap-scaffold-home-XXXXXX";
+  char *home_dir = mkdtemp(home_tmpl);
+  assert(home_dir != nullptr);
+  assert(setenv("HOME", home_dir, 1) == 0);
+  unsetenv("CAP_TOOLCHAIN_REMOTE");
 
   // --- cap new --binary: binary skeleton ---
   auto r = run_new({"--binary", "proj"});

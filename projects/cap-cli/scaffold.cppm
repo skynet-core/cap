@@ -19,6 +19,10 @@ module;
 export module cap.cli.scaffold;
 
 import cap.core.diagnostic;
+import cap.core.filesystem;
+import cap.core.process;
+import cap.cli.toolchain_source;
+import cap.toolchain.store;
 
 export namespace cap::cli {
 
@@ -282,7 +286,23 @@ core::Result<ScaffoldOutput> run_new_command(
       return std::unexpected(
           scaffold_invalid("target directory is not empty: " + parsed->positional));
   }
-  return scaffold_project(dir, parsed->kind, parsed->positional, "created");
+  auto result =
+      scaffold_project(dir, parsed->kind, parsed->positional, "created");
+  if (!result)
+    return result;
+  // Provision the platform-default toolchain (rustup-like). Opt-in via
+  // CAP_TOOLCHAIN_REMOTE; silent when no remote is configured and no user
+  // default exists, so plain scaffolding (and its report) is unchanged.
+  cap::core::LocalFileSystem filesystem;
+  cap::core::LocalProcessRunner runner;
+  cap::toolchain::LocalStoreIo io;
+  auto ensured =
+      ensure_default_toolchain(dir.string(), filesystem, io, runner);
+  if (!ensured)
+    return std::unexpected(ensured.error());
+  for (const auto &line : *ensured)
+    result->lines.push_back(line);
+  return result;
 }
 
 core::Result<ScaffoldOutput> run_init_command(
@@ -303,7 +323,20 @@ core::Result<ScaffoldOutput> run_init_command(
     name = "project";
   if (!is_safe_name(name))
     return std::unexpected(scaffold_invalid("unsafe project name derived from directory: " + name));
-  return scaffold_project(dir, parsed->kind, name, "initialized");
+  auto result = scaffold_project(dir, parsed->kind, name, "initialized");
+  if (!result)
+    return result;
+  // Provision the platform-default toolchain (rustup-like); see run_new_command.
+  cap::core::LocalFileSystem filesystem;
+  cap::core::LocalProcessRunner runner;
+  cap::toolchain::LocalStoreIo io;
+  auto ensured =
+      ensure_default_toolchain(dir.string(), filesystem, io, runner);
+  if (!ensured)
+    return std::unexpected(ensured.error());
+  for (const auto &line : *ensured)
+    result->lines.push_back(line);
+  return result;
 }
 
 } // namespace cap::cli

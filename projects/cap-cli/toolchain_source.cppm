@@ -10,12 +10,14 @@ module;
 #include <cstddef>
 #include <expected>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 export module cap.cli.toolchain_source;
 
@@ -23,6 +25,8 @@ import cap.core.diagnostic;
 import cap.core.filesystem;
 import cap.core.process;
 import cap.toolchain.anchor;
+import cap.toolchain.bundle;
+import cap.toolchain.host;
 import cap.toolchain.provision;
 import cap.toolchain.store;
 
@@ -110,6 +114,39 @@ core::Result<ToolchainSource> resolve_project_toolchain(
 /// @return core::Diagnostic — Error-severity invalid_input diagnostic.
 /// @throws std::bad_alloc If constructing the diagnostic fails.
 core::Diagnostic toolchain_not_configured(std::string_view tool);
+
+/// Ensure the platform-default toolchain is provisioned and recorded
+/// (rustup-like) for `cap new` / `cap init`. Behaviour:
+///  - Resolve the host platform default (family + target) via
+///    cap.toolchain.host; a platform with no default (unknown OS/arch) does
+///    nothing (no lines).
+///  - If a user default is already configured (`~/.cap/config.toml
+///    [toolchain]`), do NOTHING for provisioning (idempotent — the goal's
+///    "when default toolchain is already available, do nothing") but still
+///    record the project's `.cap/config.local.toml` pointing at the
+///    installed default toolchain (when installed).
+///  - Otherwise, when a remote archive source is configured
+///    (`CAP_TOOLCHAIN_REMOTE`), provision the latest stable toolchain for
+///    the platform default (cap.toolchain.provision's provision_latest_stable
+///    over the remote), set it as the user default, and record the project's
+///    `.cap/config.local.toml`.
+///  - When no remote is configured and no user default exists, do NOTHING
+///    (silent) so `cap new`/`init` behave exactly as before — this keeps
+///    scaffolding working (and its output stable) without a configured
+///    remote.
+/// The returned lines are appended to the scaffold report (empty when
+/// nothing was done). A configured-but-failing remote (unreachable,
+/// verification failure) is returned as an error.
+/// @param[in] project_dir const std::string& — The scaffolded project root.
+/// @param[in] filesystem const core::IFileSystem& — Read/verify seam.
+/// @param[in] io const cap::toolchain::IStoreIo& — Store directory seam.
+/// @param[in] runner const core::IProcessRunner& — curl + extraction seam.
+/// @return core::Result<std::vector<std::string>> — Report lines (possibly
+///         empty), or a diagnostic on a provisioning failure.
+/// @throws std::bad_alloc If storage cannot allocate.
+core::Result<std::vector<std::string>> ensure_default_toolchain(
+    const std::string &project_dir, const core::IFileSystem &filesystem,
+    const cap::toolchain::IStoreIo &io, const core::IProcessRunner &runner);
 
 } // namespace cap::cli
 
@@ -442,6 +479,147 @@ core::Result<ToolchainSource> resolve_project_toolchain(
       return std::unexpected(
           toolchain_invalid("resolved toolchain paths must be absolute"));
   return src;
+}
+
+namespace {
+
+/// Write a small config file, creating its parent directory.
+/// @param[in] path const std::string& — File to write.
+/// @param[in] content const std::string& — Text.
+/// @return core::Status — Success, or a transient_io diagnostic.
+core::Status write_config_text(const std::string &path,
+                               const std::string &content) {
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::path(path).parent_path(),
+                                      ec);
+  if (ec)
+    return std::unexpected(core::Diagnostic{
+        core::ErrorCode::transient_io, core::Severity::error,
+        "cannot create directory for " + path + ": " + ec.message(), {}, {},
+        {}});
+  std::ofstream out(path, std::ios::binary);
+  if (!out)
+    return std::unexpected(core::Diagnostic{
+        core::ErrorCode::transient_io, core::Severity::error,
+        "cannot open " + path + " for writing", {}, {}, {}});
+  out << content;
+  out.flush();
+  if (!out)
+    return std::unexpected(core::Diagnostic{
+        core::ErrorCode::transient_io, core::Severity::error,
+        "write failed for " + path, {}, {}, {}});
+  return {};
+}
+
+/// Write the project's `.cap/config.local.toml` [toolchain] cc/cxx/ar.
+/// @param[in] project_dir const std::string& — Project root.
+/// @param[in] cc, cxx, ar const std::string& — Absolute tool paths.
+/// @return core::Status — Success, or a diagnostic.
+core::Status write_project_config_local(const std::string &project_dir,
+                                        const std::string &cc,
+                                        const std::string &cxx,
+                                        const std::string &ar) {
+  const std::string path =
+      (std::filesystem::path(project_dir) / ".cap" / "config.local.toml")
+          .string();
+  return write_config_text(
+      path, "[toolchain]\ncc = \"" + cc + "\"\ncxx = \"" + cxx +
+                "\"\nar = \"" + ar + "\"\n");
+}
+
+} // namespace
+
+core::Result<std::vector<std::string>> ensure_default_toolchain(
+    const std::string &project_dir, const core::IFileSystem &filesystem,
+    const cap::toolchain::IStoreIo &io, const core::IProcessRunner &runner) {
+  std::vector<std::string> lines;
+
+  // 1. Platform default (family + target). A platform with no default
+  // (unknown OS/arch) does nothing.
+  const auto platform = cap::toolchain::host_platform();
+  const auto pref = cap::toolchain::default_toolchain_preference(
+      platform.os, platform.arch);
+  if (!pref.has_value())
+    return lines;
+
+  // 2. Idempotency: a configured user default means the toolchain is
+  // "already available" — do nothing for provisioning, but still record
+  // the project config.local.toml when it is installed.
+  auto user_def = read_user_default(filesystem);
+  if (!user_def)
+    return std::unexpected(user_def.error());
+  if (user_def->has_value()) {
+    const auto &id = **user_def;
+    auto store_root = default_store_root();
+    if (!store_root)
+      return std::unexpected(store_root.error());
+    auto selected = cap::toolchain::select_installed_toolchain(
+        *store_root, id.family, id.version, id.target, filesystem, io);
+    if (selected) {
+      auto w = write_project_config_local(project_dir, selected->cc,
+                                          selected->cxx, selected->ar);
+      if (!w)
+        return std::unexpected(w.error());
+      lines.push_back("toolchain: default " + id.family + "-" + id.version +
+                      "-" + id.target + " recorded in .cap/config.local.toml");
+    }
+    return lines;
+  }
+
+  // 3. No user default: provision only when a remote archive is configured.
+  // Without one (and without a default) cap new/init stay exactly as before.
+  const char *remote = std::getenv("CAP_TOOLCHAIN_REMOTE");
+  if (remote == nullptr || *remote == '\0')
+    return lines;
+
+  auto store_root = default_store_root();
+  if (!store_root)
+    return std::unexpected(store_root.error());
+  auto provisioned = cap::toolchain::provision_latest_stable(
+      remote, *store_root, pref->family, pref->target,
+      cap::toolchain::embedded_anchor(), "/usr/bin/tar", "/usr/bin/zstd",
+      "/usr/bin/curl", filesystem, runner, io);
+  if (!provisioned)
+    return std::unexpected(provisioned.error());
+
+  // Read back the installed manifest for the selected identity (version).
+  const std::string manifest_path = provisioned->root + "/manifest.toml";
+  auto manifest_bytes = filesystem.read(manifest_path);
+  if (!manifest_bytes)
+    return std::unexpected(manifest_bytes.error());
+  std::string manifest_text(
+      reinterpret_cast<const char *>(manifest_bytes->data()),
+      manifest_bytes->size());
+  auto manifest =
+      cap::toolchain::parse_bundle_manifest(manifest_text, manifest_path);
+  if (!manifest)
+    return std::unexpected(manifest.error());
+
+  // Set the rustup-like user default (~/.cap/config.toml [toolchain]).
+  const char *home = std::getenv("HOME");
+  if (home == nullptr || *home == '\0')
+    return std::unexpected(
+        toolchain_invalid("cannot set default toolchain: HOME is not set"));
+  const std::string user_config = std::string(home) + "/.cap/config.toml";
+  auto wu = write_config_text(
+      user_config,
+      "[toolchain]\nfamily = \"" + manifest->family + "\"\nversion = \"" +
+          manifest->version + "\"\ntarget = \"" + manifest->target + "\"\n");
+  if (!wu)
+    return std::unexpected(wu.error());
+
+  // Record the project's .cap/config.local.toml pointing at the default.
+  auto wl = write_project_config_local(project_dir, provisioned->cc,
+                                       provisioned->cxx, provisioned->ar);
+  if (!wl)
+    return std::unexpected(wl.error());
+
+  lines.push_back("toolchain: provisioned " + manifest->family + "-" +
+                  manifest->version + "-" + manifest->target +
+                  " (latest stable from " + std::string(remote) + ")");
+  lines.push_back("toolchain: set as default (" + user_config + ")");
+  lines.push_back("toolchain: recorded .cap/config.local.toml");
+  return lines;
 }
 
 } // namespace cap::cli
