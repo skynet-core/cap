@@ -4,6 +4,7 @@
 // exact catalog bytes, key id = SHA-512(anchor)[0:8] (M0 convention); the
 // happy path was cross-checked with the validated Python reference.
 #include <cassert>
+#include <cctype>
 #include <cstdio>
 #include <span>
 #include <string>
@@ -152,6 +153,108 @@ path    = "b.tar.zst"
   // unknown key
   assert(invalid(std::string(k_catalog) + "\nextra = \"1\"\n")
              .find("unknown") != std::string::npos);
+
+  // --- grammar matrix: per-entry field mutants (each rejected with
+  // invalid_input naming the offending field) ---
+  {
+    // Builds a catalog with one [[toolchain]] entry; `size` is passed raw
+    // (quoted or unquoted) because the size grammar differs.
+    const std::string good_sha =
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const auto entry = [&](std::string_view family, std::string_view version,
+                           std::string_view target, std::string_view sha,
+                           std::string_view size, std::string_view path) {
+      return std::string("catalog-version = 1\n\n[[toolchain]]\n") +
+             "id      = \"gcc-16.2.1-x86_64-linux-gnu\"\n" +
+             "family  = \"" + std::string(family) + "\"\n" +
+             "version = \"" + std::string(version) + "\"\n" +
+             "target  = \"" + std::string(target) + "\"\n" +
+             "sha256  = \"" + std::string(sha) + "\"\n" +
+             "size    = " + std::string(size) + "\n" +
+             "path    = \"" + std::string(path) + "\"\n";
+    };
+    // Sanity: the baseline entry is valid.
+    {
+      auto ok = cap::toolchain::parse_catalog(
+          entry("gcc", "16.2.1", "x86_64-linux-gnu", good_sha, "12345",
+                "b.tar.zst"),
+          "m.toml");
+      assert(ok.has_value());
+      assert(ok->entries.size() == 1);
+    }
+    // family: grammar violation (uppercase head); empty values are
+    // rejected earlier as "missing" by the need() helper.
+    assert(invalid(entry("LLVM", "16.2.1", "x86_64-linux-gnu", good_sha,
+                         "1", "b.tar.zst"))
+               .find("invalid family") != std::string::npos);
+    assert(invalid(entry("", "16.2.1", "x86_64-linux-gnu", good_sha, "1",
+                         "b.tar.zst"))
+               .find("missing") != std::string::npos);
+    // version: non-numeric segment.
+    assert(invalid(entry("gcc", "16.x.1", "x86_64-linux-gnu", good_sha, "1",
+                         "b.tar.zst"))
+               .find("invalid version") != std::string::npos);
+    // target: unsupported triple.
+    assert(invalid(
+               entry("gcc", "16.2.1", "aarch64-linux-gnu", good_sha, "1",
+                     "b.tar.zst"))
+               .find("unsupported target") != std::string::npos);
+    // sha256: uppercase / 63 chars / non-hex char.
+    std::string upper_sha(good_sha);
+    for (char &c : upper_sha)
+      c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu", upper_sha, "1",
+                         "b.tar.zst"))
+               .find("lowercase hex") != std::string::npos);
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu",
+                         good_sha.substr(0, 63), "1", "b.tar.zst"))
+               .find("lowercase hex") != std::string::npos);
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu",
+                         good_sha.substr(0, 63) + "g", "1",
+                         "b.tar.zst"))
+               .find("lowercase hex") != std::string::npos);
+    // size: quoted non-numeric / unquoted overflow / empty quotes.
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu", good_sha,
+                         "\"abc\"", "b.tar.zst"))
+               .find("non-numeric size") != std::string::npos);
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu", good_sha,
+                         "18446744073709551616", "b.tar.zst"))
+               .find("non-numeric size") != std::string::npos);
+    // path: absolute / backslash / embedded ..
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu", good_sha, "1",
+                         "/abs/b.tar.zst"))
+               .find("unsafe bundle path") != std::string::npos);
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu", good_sha, "1",
+                         "a\\b.tar.zst"))
+               .find("unsafe bundle path") != std::string::npos);
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu", good_sha, "1",
+                         "ok/../b.tar.zst"))
+               .find("unsafe bundle path") != std::string::npos);
+    // unknown per-entry key.
+    assert(invalid(entry("gcc", "16.2.1", "x86_64-linux-gnu", good_sha, "1",
+                         "b.tar.zst") +
+                   "foo = \"1\"\n")
+               .find("unknown catalog key") != std::string::npos);
+  }
+
+  // --- grammar matrix: line-level violations ---
+  {
+    assert(invalid("catalog-version = 1\n[[toolchain\nid = \"x\"\n")
+               .find("malformed array-table header") != std::string::npos);
+    assert(invalid("catalog-version = 1\n[[tool.chain]]\n")
+               .find("malformed array-table name") != std::string::npos);
+    assert(invalid("catalog-version = 1\n[sec\n")
+               .find("malformed section header") != std::string::npos);
+    assert(invalid("catalog-version = 1\njusttext\n")
+               .find("expected key") != std::string::npos);
+    assert(invalid("catalog-version = 1\n= \"x\"\n")
+               .find("non-empty key") != std::string::npos);
+    assert(invalid("catalog-version = 1\nextra = abc\n")
+               .find("double-quoted value or a decimal integer") !=
+           std::string::npos);
+    assert(invalid("[[toolchain]]\nid = \"x\"\n")
+               .find("catalog-version is required") != std::string::npos);
+  }
 
   // --- signature verification ---
   const auto key = anchor_key();

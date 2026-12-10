@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -149,6 +150,56 @@ std::vector<std::byte> pack_tree(const fs::path &tree, const fs::path &work,
   assert(bytes.has_value());
   return std::move(*bytes);
 }
+
+/// A store IO seam delegating to the real local implementation except for
+/// injected failures (T01 interrupted-install fixtures without ENOSPC).
+struct FaultyIo final : cap::toolchain::IStoreIo {
+  cap::toolchain::LocalStoreIo real;
+  bool fail_rename = false;
+  bool fail_temp = false;
+  bool fail_list = false;
+  bool fail_remove = false;
+
+  cap::core::Status
+  create_directories(const std::string &path) const override {
+    return real.create_directories(path);
+  }
+  cap::core::Status rename(const std::string &from,
+                           const std::string &to) const override {
+    if (fail_rename)
+      return std::unexpected(cap::core::Diagnostic{
+          cap::core::ErrorCode::transient_io, cap::core::Severity::error,
+          "injected rename failure", {}, {}, {}});
+    return real.rename(from, to);
+  }
+  cap::core::Status remove_tree(const std::string &path) const override {
+    if (fail_remove)
+      return std::unexpected(cap::core::Diagnostic{
+          cap::core::ErrorCode::transient_io, cap::core::Severity::error,
+          "injected remove failure", {}, {}, {}});
+    return real.remove_tree(path);
+  }
+  cap::core::Status
+  create_temp_dir(const std::string &parent, const std::string &prefix,
+                  std::string &out) const override {
+    if (fail_temp)
+      return std::unexpected(cap::core::Diagnostic{
+          cap::core::ErrorCode::transient_io, cap::core::Severity::error,
+          "injected temp-dir failure", {}, {}, {}});
+    return real.create_temp_dir(parent, prefix, out);
+  }
+  bool exists(const std::string &path) const override {
+    return real.exists(path);
+  }
+  cap::core::Result<std::vector<cap::toolchain::StoreEntry>>
+  list_tree(const std::string &root) const override {
+    if (fail_list)
+      return std::unexpected(cap::core::Diagnostic{
+          cap::core::ErrorCode::transient_io, cap::core::Severity::error,
+          "injected list failure", {}, {}, {}});
+    return real.list_tree(root);
+  }
+};
 
 } // namespace
 
@@ -313,6 +364,74 @@ int main(int argc, char **argv) {
     auto missing = cap::toolchain::uninstall_toolchain(store_root, digest1, io);
     assert(!missing.has_value());
     assert(missing.error().code == cap::core::ErrorCode::missing_resource);
+  }
+
+  // --- 10. fault injection through the IStoreIo seam (T01
+  // interrupted-install fixtures: staging cleanup with nothing installed)
+  // ---
+  {
+    FaultyIo fio;
+    // Baseline install through the seam succeeds.
+    auto base = cap::toolchain::install_verified_bundle(
+        store_root, archive1, digest1, tar_tool, zstd_tool, filesystem,
+        runner, fio);
+    assert(base.has_value());
+    assert(fio.exists(store_root + "/" + digest1));
+    auto uninstalled =
+        cap::toolchain::uninstall_toolchain(store_root, digest1, fio);
+    assert(uninstalled.has_value());
+
+    // Staging creation failure: nothing to clean up, nothing installed.
+    fio.fail_temp = true;
+    auto no_temp = cap::toolchain::install_verified_bundle(
+        store_root, archive1, digest1, tar_tool, zstd_tool, filesystem,
+        runner, fio);
+    assert(!no_temp.has_value());
+    assert(no_temp.error().code == cap::core::ErrorCode::transient_io);
+    fio.fail_temp = false;
+
+    // Listing failure after extraction: staging removed, nothing installed.
+    fio.fail_list = true;
+    auto no_list = cap::toolchain::install_verified_bundle(
+        store_root, archive1, digest1, tar_tool, zstd_tool, filesystem,
+        runner, fio);
+    assert(!no_list.has_value());
+    assert(no_list.error().code == cap::core::ErrorCode::transient_io);
+    fio.fail_list = false;
+    assert(!fio.exists(store_root + "/" + digest1));
+
+    // Commit-rename failure: staging removed, nothing installed.
+    fio.fail_rename = true;
+    auto no_rename = cap::toolchain::install_verified_bundle(
+        store_root, archive1, digest1, tar_tool, zstd_tool, filesystem,
+        runner, fio);
+    assert(!no_rename.has_value());
+    assert(no_rename.error().code == cap::core::ErrorCode::transient_io);
+    fio.fail_rename = false;
+    assert(!fio.exists(store_root + "/" + digest1));
+
+    // No .staging-* leftovers in any failed install.
+    for (const auto &entry : fs::directory_iterator(store_root)) {
+      assert(entry.path().filename().string().rfind(".staging-", 0) != 0);
+    }
+
+    // Uninstall remove failure surfaces; the toolchain stays installed
+    // until removal actually succeeds.
+    auto reinstall = cap::toolchain::install_verified_bundle(
+        store_root, archive1, digest1, tar_tool, zstd_tool, filesystem,
+        runner, fio);
+    assert(reinstall.has_value());
+    fio.fail_remove = true;
+    auto bad_remove =
+        cap::toolchain::uninstall_toolchain(store_root, digest1, fio);
+    assert(!bad_remove.has_value());
+    assert(bad_remove.error().code == cap::core::ErrorCode::transient_io);
+    assert(fio.exists(store_root + "/" + digest1));
+    fio.fail_remove = false;
+    auto final_remove =
+        cap::toolchain::uninstall_toolchain(store_root, digest1, fio);
+    assert(final_remove.has_value());
+    assert(!fio.exists(store_root + "/" + digest1));
   }
 
   std::printf("cap-toolchain store: all checks passed\n");
