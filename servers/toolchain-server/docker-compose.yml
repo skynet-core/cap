@@ -1,0 +1,35 @@
+# docker-compose for the cap toolchain-server.
+#
+# Serves toolchain archives over HTTPS (public — cap downloads + validates
+# by ed25519 signature) and accepts mTLS uploads from trusted clients (the
+# server signs each uploaded catalog with its ed25519 key).
+#
+# Prereq: a dev PKI in ./pki/certs (run pki/gen-pki.sh) and a writable
+# ./storage dir (the server runs as nobody, so it must be world-writable for
+# this dev setup; production uses a properly-owned volume/secret mount).
+#
+# Start:   podman compose up -d --build
+# Logs:    podman compose logs -f toolchain-server
+# Stop:    podman compose down
+services:
+  toolchain-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: toolchain-server:compose
+    container_name: cap-toolchain-server
+    ports:
+      - "127.0.0.1:8443:8443" # public archive serving (HTTPS)
+      - "127.0.0.1:8444:8444" # mTLS upload (trusted clients)
+    volumes:
+      - ./pki/certs:/etc/toolchain-server:ro
+      - ./storage:/srv/toolchain-archive
+    environment:
+      TOOLCHAIN_STORAGE: /srv/toolchain-archive
+      TOOLCHAIN_SERVER_CERT: /etc/toolchain-server/server.crt
+      TOOLCHAIN_SERVER_KEY: /etc/toolchain-server/server.key
+      TOOLCHAIN_CLIENT_CA: /etc/toolchain-server/ca.crt
+      TOOLCHAIN_SIGNING_KEY: /etc/toolchain-server/signing.pem
+      TOOLCHAIN_LISTEN: 0.0.0.0:8443
+      TOOLCHAIN_UPLOAD_LISTEN: 0.0.0.0:8444
+    restart: unless-stopped

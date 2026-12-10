@@ -3,3 +3,6 @@
 # pki/gen-pki.sh). Production PKI is owner infrastructure.
 /pki/certs/
 /certs/
+# Runtime archive storage (uploaded toolchains; world-writable for the
+# nobody-user dev container) — never commit.
+/storage/
