@@ -82,6 +82,26 @@ core::Status verify_catalog_signature(
     std::string_view signature_file,
     std::span<const std::byte> anchor_public_key);
 
+/// Compare two dotted-numeric toolchain versions ("16.2.0" vs "16.2.1").
+/// Segments compare numerically; a missing trailing segment counts as zero
+/// ("16.2" == "16.2.0", "16.2" < "16.2.1"). Catalog versions are
+/// digits-and-dots (catalog_is_version), so segments are numeric.
+/// @param[in] a, b std::string_view — Dotted-numeric versions.
+/// @return int — Negative when a < b, zero when equal, positive when a > b.
+int compare_toolchain_versions(std::string_view a, std::string_view b);
+
+/// Select the latest-stable catalog entry for a family + target: the entry
+/// with the highest version (compare_toolchain_versions). Used to resolve
+/// "the latest stable <family> for <target>" without a pinned version.
+/// @param[in] catalog const Catalog& — The parsed catalog.
+/// @param[in] family, target std::string_view — The identity to match.
+/// @return const CatalogEntry* — The highest-version entry for
+///         (family, target), or nullptr when none matches. The pointer is
+///         valid while `catalog` outlives it.
+const CatalogEntry *select_latest_stable(const Catalog &catalog,
+                                         std::string_view family,
+                                         std::string_view target);
+
 } // namespace cap::toolchain
 
 namespace cap::toolchain {
@@ -482,6 +502,50 @@ core::Status verify_catalog_signature(
         catalog_integrity("catalog signature verification failed"));
 
   return {};
+}
+
+int compare_toolchain_versions(std::string_view a, std::string_view b) {
+  std::size_t ia = 0, ib = 0;
+  while (ia <= a.size() || ib <= b.size()) {
+    const std::size_t ea = a.find('.', ia);
+    const std::size_t eb = b.find('.', ib);
+    const std::string_view sa = ea == std::string_view::npos
+                                    ? a.substr(ia)
+                                    : a.substr(ia, ea - ia);
+    const std::string_view sb = eb == std::string_view::npos
+                                    ? b.substr(ib)
+                                    : b.substr(ib, eb - ib);
+    unsigned long va = 0, vb = 0;
+    for (const char c : sa)
+      if (c >= '0' && c <= '9')
+        va = va * 10 + static_cast<unsigned>(c - '0');
+    for (const char c : sb)
+      if (c >= '0' && c <= '9')
+        vb = vb * 10 + static_cast<unsigned>(c - '0');
+    if (va != vb)
+      return va < vb ? -1 : 1;
+    const bool a_done = ea == std::string_view::npos;
+    const bool b_done = eb == std::string_view::npos;
+    if (a_done && b_done)
+      return 0;
+    ia = a_done ? a.size() : ea + 1;
+    ib = b_done ? b.size() : eb + 1;
+  }
+  return 0;
+}
+
+const CatalogEntry *select_latest_stable(const Catalog &catalog,
+                                         std::string_view family,
+                                         std::string_view target) {
+  const CatalogEntry *best = nullptr;
+  for (const auto &entry : catalog.entries) {
+    if (entry.family != family || entry.target != target)
+      continue;
+    if (best == nullptr ||
+        compare_toolchain_versions(entry.version, best->version) > 0)
+      best = &entry;
+  }
+  return best;
 }
 
 } // namespace cap::toolchain

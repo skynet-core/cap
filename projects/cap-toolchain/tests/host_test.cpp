@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstddef>
 #include <expected>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -61,6 +62,47 @@ cap::core::Result<cap::core::ProcessResult> exited(int code,
 /// @return int — Zero when all assertions pass; assertion failure terminates.
 /// @throws std::exception — Test setup and local process operations may throw.
 int main(int argc, char **argv) {
+  // --- Platform detection + default toolchain mapping (pure logic) ---
+  {
+    const auto host = cap::toolchain::host_platform();
+    assert(host.os == "linux" || host.os == "freebsd" ||
+           host.os == "macos" || host.os == "windows" || host.os == "unknown");
+    assert(host.arch == "x86_64" || host.arch == "aarch64" ||
+           host.arch == "unknown");
+    // Pure mapping: the platform-default rule (linux→gcc, freebsd/macos→
+    // clang, windows→msvc).
+    auto lin = cap::toolchain::default_toolchain_preference("linux", "x86_64");
+    assert(lin.has_value());
+    assert(lin->family == "gcc" && lin->target == "x86_64-linux-gnu");
+    auto lin_arm =
+        cap::toolchain::default_toolchain_preference("linux", "aarch64");
+    assert(lin_arm.has_value());
+    assert(lin_arm->family == "gcc" &&
+           lin_arm->target == "aarch64-linux-gnu");
+    auto fbd =
+        cap::toolchain::default_toolchain_preference("freebsd", "x86_64");
+    assert(fbd.has_value());
+    assert(fbd->family == "clang" &&
+           fbd->target == "x86_64-unknown-freebsd");
+    auto mac =
+        cap::toolchain::default_toolchain_preference("macos", "aarch64");
+    assert(mac.has_value());
+    assert(mac->family == "clang" && mac->target == "aarch64-apple-darwin");
+    auto win =
+        cap::toolchain::default_toolchain_preference("windows", "x86_64");
+    assert(win.has_value());
+    assert(win->family == "msvc" && win->target == "x86_64-pc-windows-msvc");
+    // Unsupported architecture / unknown OS -> nullopt.
+    assert(!cap::toolchain::default_toolchain_preference("linux", "riscv64")
+               .has_value());
+    assert(!cap::toolchain::default_toolchain_preference("plan9", "x86_64")
+               .has_value());
+    // A known host maps to a valid preference (sanity).
+    if (host.os != "unknown" && host.arch != "unknown")
+      assert(cap::toolchain::default_toolchain_preference(host.os, host.arch)
+                 .has_value());
+  }
+
   Runner runner;
   runner.replies = {success("x86_64-pc-linux-gnu\n"),
                     success("x86_64-pc-linux-gnu\n"), success("GNU ar\n")};

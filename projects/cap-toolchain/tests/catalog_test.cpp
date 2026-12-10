@@ -308,6 +308,51 @@ path    = "b.tar.zst"
     assert(r4.error().code == cap::core::ErrorCode::invalid_input);
   }
 
+  // --- Version comparison + latest-stable selection (T08/goal foundation)
+  // ---
+  {
+    using cap::toolchain::compare_toolchain_versions;
+    assert(compare_toolchain_versions("16.2.0", "16.2.1") < 0);
+    assert(compare_toolchain_versions("16.2.1", "16.2.0") > 0);
+    assert(compare_toolchain_versions("16.2.0", "16.2.0") == 0);
+    assert(compare_toolchain_versions("16.2", "16.2.0") == 0);
+    assert(compare_toolchain_versions("16.2", "16.2.1") < 0);
+    assert(compare_toolchain_versions("15.9.0", "16.0.0") < 0);
+    // Numeric, not lexicographic: 2.0 < 10.0 and 16.10.0 > 16.9.0.
+    assert(compare_toolchain_versions("2.0", "10.0") < 0);
+    assert(compare_toolchain_versions("16.10.0", "16.9.0") > 0);
+
+    const auto multi = cap::toolchain::parse_catalog(
+        "catalog-version = 1\n"
+        "\n[[toolchain]]\n"
+        "id      = \"gcc-16.2.0-x86_64-linux-gnu\"\nfamily  = \"gcc\"\n"
+        "version = \"16.2.0\"\ntarget  = \"x86_64-linux-gnu\"\n"
+        "sha256  = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n"
+        "size    = 1\npath    = \"a.tar.zst\"\n"
+        "\n[[toolchain]]\n"
+        "id      = \"gcc-16.2.1-x86_64-linux-gnu\"\nfamily  = \"gcc\"\n"
+        "version = \"16.2.1\"\ntarget  = \"x86_64-linux-gnu\"\n"
+        "sha256  = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n"
+        "size    = 1\npath    = \"b.tar.zst\"\n"
+        "\n[[toolchain]]\n"
+        "id      = \"gcc-15.1.0-x86_64-linux-gnu\"\nfamily  = \"gcc\"\n"
+        "version = \"15.1.0\"\ntarget  = \"x86_64-linux-gnu\"\n"
+        "sha256  = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n"
+        "size    = 1\npath    = \"c.tar.zst\"\n",
+        "m.toml");
+    assert(multi.has_value());
+    const auto *latest = cap::toolchain::select_latest_stable(
+        *multi, "gcc", "x86_64-linux-gnu");
+    assert(latest != nullptr);
+    assert(latest->version == "16.2.1");
+    assert(latest->id == "gcc-16.2.1-x86_64-linux-gnu");
+    // No match for a different family or target.
+    assert(cap::toolchain::select_latest_stable(
+               *multi, "clang", "x86_64-linux-gnu") == nullptr);
+    assert(cap::toolchain::select_latest_stable(
+               *multi, "gcc", "aarch64-linux-gnu") == nullptr);
+  }
+
   std::printf("cap-toolchain catalog: all checks passed\n");
   return 0;
 }

@@ -2,6 +2,7 @@ module;
 
 #include <chrono>
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -74,6 +75,47 @@ cap::core::Result<std::vector<std::string>>
 resolve_system_libraries(const HostToolchain &host,
                          const std::vector<std::string> &names,
                          const cap::core::IProcessRunner &runner);
+
+/// The host OS family and CPU architecture — the platform this cap binary
+/// targets. Detected at compile time from the compiler's target macros:
+/// cap is built for the host it runs on, so this needs no runtime probe or
+/// external tool and works before any managed toolchain exists (the
+/// bootstrap toolchain that compiles cap targets the host).
+struct HostPlatform {
+  /// OS family: "linux", "freebsd", "macos", "windows" or "unknown".
+  std::string os;
+  /// CPU architecture: "x86_64", "aarch64" or "unknown".
+  std::string arch;
+};
+
+/// Detect the host platform (OS family + CPU architecture) at compile time.
+/// @return HostPlatform — The host OS family and architecture.
+/// @throws std::bad_alloc If storage cannot allocate.
+HostPlatform host_platform();
+
+/// A toolchain preference: the default compiler family and target triple for
+/// a platform. The version is NOT encoded here — it is selected as the
+/// latest stable from the archive catalog (cap.toolchain.catalog's
+/// select_latest_stable).
+struct ToolchainPreference {
+  /// Default compiler family ("gcc", "clang", "msvc").
+  std::string family;
+  /// Default target triple for the platform/architecture.
+  std::string target;
+};
+
+/// Map a platform (OS family + architecture) to its default toolchain
+/// family and target triple. Linux defaults to gcc, FreeBSD and macOS to
+/// clang, Windows to MSVC (the platform-default rule). Only x86_64 and
+/// aarch64 have defined defaults; anything else yields nullopt.
+/// @param[in] os std::string_view — OS family (from host_platform().os).
+/// @param[in] arch std::string_view — CPU architecture (from
+///        host_platform().arch).
+/// @return std::optional<ToolchainPreference> — The preference, or nullopt
+///         for an unknown OS or architecture.
+/// @throws std::bad_alloc If storage cannot allocate.
+std::optional<ToolchainPreference>
+default_toolchain_preference(std::string_view os, std::string_view arch);
 
 } // namespace cap::toolchain
 
@@ -275,5 +317,44 @@ resolve_system_libraries(const HostToolchain &host,
                                         "system library not found: " + name));
   }
   return paths;
+}
+
+HostPlatform host_platform() {
+#if defined(__linux__)
+  constexpr const char *k_os = "linux";
+#elif defined(__FreeBSD__)
+  constexpr const char *k_os = "freebsd";
+#elif defined(__APPLE__)
+  constexpr const char *k_os = "macos";
+#elif defined(_WIN32)
+  constexpr const char *k_os = "windows";
+#else
+  constexpr const char *k_os = "unknown";
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+  constexpr const char *k_arch = "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  constexpr const char *k_arch = "aarch64";
+#else
+  constexpr const char *k_arch = "unknown";
+#endif
+  return HostPlatform{k_os, k_arch};
+}
+
+std::optional<ToolchainPreference>
+default_toolchain_preference(std::string_view os, std::string_view arch) {
+  if (arch != "x86_64" && arch != "aarch64")
+    return std::nullopt;
+  if (os == "linux")
+    return ToolchainPreference{"gcc", std::string(arch) + "-linux-gnu"};
+  if (os == "freebsd")
+    return ToolchainPreference{"clang",
+                               std::string(arch) + "-unknown-freebsd"};
+  if (os == "macos")
+    return ToolchainPreference{"clang", std::string(arch) + "-apple-darwin"};
+  if (os == "windows")
+    return ToolchainPreference{"msvc",
+                               std::string(arch) + "-pc-windows-msvc"};
+  return std::nullopt;
 }
 } // namespace cap::toolchain
