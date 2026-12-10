@@ -2,6 +2,7 @@
 // — happy-path fetches, file:// normalization, missing-resource mapping and
 // bundle-path safety. Real files in a temp directory; no compiler needed.
 #include <cassert>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +14,7 @@
 
 import cap.core.diagnostic;
 import cap.core.filesystem;
+import cap.core.process;
 import cap.toolchain.archive;
 
 namespace {
@@ -94,6 +96,81 @@ int main() {
     auto r = relative.fetch_catalog();
     assert(!r.has_value());
     assert(r.error().code == cap::core::ErrorCode::invalid_input);
+  }
+
+  // --- HttpArchive (remote source): scripted curl runner ---
+  {
+    /// A runner recording curl invocations and returning queued replies.
+    struct ScriptedRunner final : cap::core::IProcessRunner {
+      mutable std::vector<cap::core::ProcessSpec> calls;
+      mutable std::vector<cap::core::Result<cap::core::ProcessResult>> replies;
+      mutable std::size_t next = 0;
+      cap::core::Result<cap::core::ProcessResult>
+      run(const cap::core::ProcessSpec &spec) const override {
+        calls.push_back(spec);
+        return replies.at(next++);
+      }
+    };
+    ScriptedRunner runner;
+    // Trailing slash on the base is trimmed; resources append as base+"/"+path.
+    cap::toolchain::HttpArchive http("http://example.com/arch/", runner,
+                                     "/usr/bin/curl");
+
+    // fetch_catalog: correct URL + stdout→bytes.
+    runner.replies = {cap::core::ProcessResult{0, "CATALOG-BYTES", {}, false}};
+    auto cat = http.fetch_catalog();
+    assert(cat.has_value());
+    assert(std::string(reinterpret_cast<const char *>(cat->data()),
+                       cat->size()) == "CATALOG-BYTES");
+    assert(runner.calls.size() == 1);
+    const auto &argv = runner.calls[0].argv;
+    assert(argv[0] == "/usr/bin/curl");
+    assert(argv.back() == "http://example.com/arch/catalog.toml");
+
+    // fetch_signature + fetch_bundle URLs.
+    runner.calls.clear();
+    runner.next = 0;
+    runner.replies = {cap::core::ProcessResult{0, "SIG", {}, false}};
+    auto sig = http.fetch_signature();
+    assert(sig.has_value());
+    assert(runner.calls[0].argv.back() ==
+           "http://example.com/arch/catalog.toml.minisig");
+    runner.calls.clear();
+    runner.next = 0;
+    runner.replies = {cap::core::ProcessResult{0, "BUNDLE", {}, false}};
+    auto b = http.fetch_bundle("sub/b.tar.zst");
+    assert(b.has_value());
+    assert(runner.calls[0].argv.back() ==
+           "http://example.com/arch/sub/b.tar.zst");
+
+    // Nonzero curl exit -> transient_io (HTTP >= 400 via --fail).
+    runner.calls.clear();
+    runner.next = 0;
+    runner.replies = {cap::core::ProcessResult{22, {}, "not found", false}};
+    auto err = http.fetch_catalog();
+    assert(!err.has_value());
+    assert(err.error().code == cap::core::ErrorCode::transient_io);
+
+    // Binary-safe: NUL + high-bit bytes round-trip through stdout capture.
+    runner.calls.clear();
+    runner.next = 0;
+    std::string binary;
+    binary.push_back(static_cast<char>(0x00));
+    binary.push_back(static_cast<char>(0xFF));
+    runner.replies = {cap::core::ProcessResult{0, binary, {}, false}};
+    auto bin = http.fetch_bundle("b.tar.zst");
+    assert(bin.has_value());
+    assert(bin->size() == 2);
+    assert(static_cast<unsigned char>((*bin)[0]) == 0x00);
+    assert(static_cast<unsigned char>((*bin)[1]) == 0xFF);
+
+    // Unsafe bundle path -> invalid_input, no curl invoked.
+    runner.calls.clear();
+    runner.next = 0;
+    auto unsafe = http.fetch_bundle("../escape");
+    assert(!unsafe.has_value());
+    assert(unsafe.error().code == cap::core::ErrorCode::invalid_input);
+    assert(runner.calls.empty());
   }
 
   std::printf("cap-toolchain archive: all checks passed\n");

@@ -8,6 +8,7 @@
 module;
 
 #include <cstddef>
+#include <chrono>
 #include <expected>
 #include <span>
 #include <string>
@@ -19,6 +20,7 @@ export module cap.toolchain.archive;
 
 import cap.core.diagnostic;
 import cap.core.filesystem;
+import cap.core.process;
 
 export namespace cap::toolchain {
 
@@ -69,6 +71,47 @@ public:
 private:
   std::string root_;
   const core::IFileSystem &filesystem_;
+};
+
+/// HTTP(S) remote archive source: fetches the catalog, signature and
+/// bundles from a remote base URL through the curl CLI. Bytes are captured
+/// from curl's stdout (the runner's capture is binary-safe), so no temp
+/// files are needed; curl `--fail` maps HTTP >= 400 to a nonzero exit
+/// (surfaced as a transient_io diagnostic). The runner and curl references
+/// must outlive this object.
+///
+/// shortcut: the bundle is fully buffered in memory (stdout capture, then
+/// install); stream to a file instead if remote archives ever serve
+/// multi-GB toolchains.
+class HttpArchive final : public IToolchainArchive {
+public:
+  /// Construct from a remote base URL (http:// or https://).
+  /// @param[in] base_url std::string — Remote archive base (trailing
+  ///        slashes trimmed; each resource is fetched as base + "/" + path).
+  /// @param[in] runner const core::IProcessRunner& — curl process seam; must
+  ///        outlive this object.
+  /// @param[in] curl_binary std::string — Trusted absolute curl path.
+  /// @throws std::bad_alloc If storage cannot allocate.
+  HttpArchive(std::string base_url, const core::IProcessRunner &runner,
+              std::string curl_binary);
+
+  core::Result<std::vector<std::byte>> fetch_catalog() const override;
+  core::Result<std::vector<std::byte>> fetch_signature() const override;
+  core::Result<std::vector<std::byte>>
+  fetch_bundle(const std::string &entry_path) const override;
+
+private:
+  /// Download one URL through curl and return its stdout bytes.
+  /// @param[in] url const std::string& — Full resource URL.
+  /// @return core::Result<std::vector<std::byte>> — The bytes, or a
+  ///         diagnostic (invalid_input for a non-http(s) URL, transient_io
+  ///         for a download failure).
+  core::Result<std::vector<std::byte>>
+  fetch_url(const std::string &url) const;
+
+  std::string base_url_;
+  const core::IProcessRunner &runner_;
+  std::string curl_;
 };
 
 } // namespace cap::toolchain
@@ -167,6 +210,57 @@ LocalFolderArchive::fetch_bundle(const std::string &entry_path) const {
   if (!root)
     return std::unexpected(root.error());
   return archive_read(*root + "/" + entry_path, filesystem_);
+}
+
+HttpArchive::HttpArchive(std::string base_url,
+                         const core::IProcessRunner &runner,
+                         std::string curl_binary)
+    : base_url_(std::move(base_url)), runner_(runner),
+      curl_(std::move(curl_binary)) {
+  while (base_url_.size() > 1 && base_url_.back() == '/')
+    base_url_.pop_back();
+}
+
+core::Result<std::vector<std::byte>>
+HttpArchive::fetch_url(const std::string &url) const {
+  if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0)
+    return std::unexpected(archive_invalid(
+        "remote archive URL must be http:// or https://: " + url));
+  core::ProcessSpec spec;
+  spec.argv = {curl_, "--fail", "--silent", "--show-error", "--location",
+               "--max-time", "300", url};
+  spec.env_allowlist = {"PATH", "HOME"};
+  spec.timeout = std::chrono::milliseconds(310000);
+  auto result = runner_.run(spec);
+  if (!result)
+    return std::unexpected(result.error());
+  if (result->exit_code != 0 || result->timed_out)
+    return std::unexpected(core::Diagnostic{
+        core::ErrorCode::transient_io, core::Severity::error,
+        "remote archive download failed (curl exit " +
+            std::to_string(result->exit_code) + "): " + url,
+        {}, {}, {}});
+  std::vector<std::byte> bytes(result->stdout_text.size());
+  for (std::size_t i = 0; i < bytes.size(); ++i)
+    bytes[i] = static_cast<std::byte>(
+        static_cast<unsigned char>(result->stdout_text[i]));
+  return bytes;
+}
+
+core::Result<std::vector<std::byte>> HttpArchive::fetch_catalog() const {
+  return fetch_url(base_url_ + "/catalog.toml");
+}
+
+core::Result<std::vector<std::byte>> HttpArchive::fetch_signature() const {
+  return fetch_url(base_url_ + "/catalog.toml.minisig");
+}
+
+core::Result<std::vector<std::byte>>
+HttpArchive::fetch_bundle(const std::string &entry_path) const {
+  if (!archive_safe_path(entry_path))
+    return std::unexpected(
+        archive_invalid("unsafe bundle path: " + entry_path));
+  return fetch_url(base_url_ + "/" + entry_path);
 }
 
 } // namespace cap::toolchain

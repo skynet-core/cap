@@ -14,6 +14,7 @@ module;
 
 #include <cstddef>
 #include <expected>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -55,6 +56,45 @@ core::Result<SelectedToolchain> provision_pinned(
     std::string_view family, std::string_view version,
     std::string_view target, std::span<const std::byte> anchor,
     const std::string &tar_tool, const std::string &zstd_tool,
+    const core::IFileSystem &filesystem, const core::IProcessRunner &runner,
+    const IStoreIo &io);
+
+/// Auto-provision the LATEST STABLE toolchain for a family + target from an
+/// archive source — a remote `http(s)://` base URL or a local folder /
+/// `file://` path — then return the installed selection. The version is
+/// NOT pinned: the highest-version catalog entry matching (family, target)
+/// is selected (cap.toolchain.catalog's select_latest_stable). This is the
+/// rustup-like "ensure the default toolchain" provisioning path used by
+/// `cap new` / `cap init`. The full verification pipeline (signature +
+/// digest) is identical to provision_pinned; only the trigger and the
+/// source differ.
+/// @param[in] archive_source const std::string& — Remote archive base URL
+///        (`http://`/`https://`) or a local folder path / `file://` URL.
+/// @param[in] store_root const std::string& — Content-addressed store root
+///        (created if missing).
+/// @param[in] family, target std::string_view — The identity to match
+///        (version selected as latest stable).
+/// @param[in] anchor std::span<const std::byte> — 32-byte trusted ed25519
+///        public key; empty → invalid_input (fail closed).
+/// @param[in] tar_tool, zstd_tool const std::string& — Absolute extraction
+///        tool paths (empty-environment runner).
+/// @param[in] curl_binary const std::string& — Absolute curl path (used
+///        only for an `http(s)://` archive source).
+/// @param[in] filesystem const core::IFileSystem& — Byte IO seam.
+/// @param[in] runner const core::IProcessRunner& — Process seam (curl +
+///        extraction).
+/// @param[in] io const IStoreIo& — Directory seam.
+/// @return core::Result<SelectedToolchain> — The installed selection, or a
+///         diagnostic (integrity_failure on verification failure,
+///         missing_resource when no entry matches the identity,
+///         invalid_input on grammar/tool-path violations, transient_io on
+///         a remote download failure).
+/// @throws std::bad_alloc If provisioning storage cannot allocate.
+core::Result<SelectedToolchain> provision_latest_stable(
+    const std::string &archive_source, const std::string &store_root,
+    std::string_view family, std::string_view target,
+    std::span<const std::byte> anchor, const std::string &tar_tool,
+    const std::string &zstd_tool, const std::string &curl_binary,
     const core::IFileSystem &filesystem, const core::IProcessRunner &runner,
     const IStoreIo &io);
 
@@ -133,6 +173,84 @@ core::Result<SelectedToolchain> provision_pinned(
         {}, {}, {}});
 
   auto bundle = archive.fetch_bundle(match->path);
+  if (!bundle)
+    return std::unexpected(bundle.error());
+  auto installed = install_verified_bundle(
+      store_root, std::span<const std::byte>(bundle->data(), bundle->size()),
+      match->sha256, tar_tool, zstd_tool, filesystem, runner, io);
+  if (!installed)
+    return std::unexpected(installed.error());
+
+  SelectedToolchain out;
+  out.digest = installed->digest;
+  out.root = installed->root;
+  out.cc = installed->root + "/bin/cc";
+  out.cxx = installed->root + "/bin/cxx";
+  out.ar = installed->root + "/bin/ar";
+  return out;
+}
+
+core::Result<SelectedToolchain> provision_latest_stable(
+    const std::string &archive_source, const std::string &store_root,
+    std::string_view family, std::string_view target,
+    std::span<const std::byte> anchor, const std::string &tar_tool,
+    const std::string &zstd_tool, const std::string &curl_binary,
+    const core::IFileSystem &filesystem, const core::IProcessRunner &runner,
+    const IStoreIo &io) {
+  if (anchor.size() != 32)
+    return std::unexpected(provision_invalid(
+        "no trust anchor: cannot verify the archive catalog"));
+
+  // Route the archive source: an http(s):// URL is remote (curl); anything
+  // else is a local folder / file:// path.
+  std::unique_ptr<IToolchainArchive> archive;
+  if (archive_source.rfind("http://", 0) == 0 ||
+      archive_source.rfind("https://", 0) == 0) {
+    if (curl_binary.empty() || curl_binary.front() != '/' ||
+        curl_binary.find('\0') != std::string::npos)
+      return std::unexpected(provision_invalid(
+          "curl tool must be an absolute path for a remote archive"));
+    archive = std::make_unique<HttpArchive>(archive_source, runner,
+                                            curl_binary);
+  } else {
+    if (archive_source.empty() || archive_source.front() != '/' ||
+        archive_source.find('\0') != std::string::npos)
+      return std::unexpected(provision_invalid(
+          "local archive source must be an absolute path"));
+    archive = std::make_unique<LocalFolderArchive>(archive_source, filesystem);
+  }
+
+  auto catalog_bytes = archive->fetch_catalog();
+  if (!catalog_bytes)
+    return std::unexpected(catalog_bytes.error());
+  auto sig_bytes = archive->fetch_signature();
+  if (!sig_bytes)
+    return std::unexpected(sig_bytes.error());
+  const std::string sig_text(reinterpret_cast<const char *>(sig_bytes->data()),
+                             sig_bytes->size());
+  const std::span<const std::byte> catalog_span(
+      catalog_bytes->data(), catalog_bytes->size());
+
+  auto verified = verify_catalog_signature(catalog_span, sig_text, anchor);
+  if (!verified)
+    return std::unexpected(verified.error());
+  auto catalog = parse_catalog(
+      std::string_view(reinterpret_cast<const char *>(catalog_bytes->data()),
+                       catalog_bytes->size()),
+      "catalog.toml");
+  if (!catalog)
+    return std::unexpected(catalog.error());
+
+  // Latest stable for the (family, target) identity — no pinned version.
+  const CatalogEntry *match = select_latest_stable(*catalog, family, target);
+  if (match == nullptr)
+    return std::unexpected(core::Diagnostic{
+        core::ErrorCode::missing_resource, core::Severity::error,
+        "archive " + archive_source + " has no entry for latest stable " +
+            std::string(family) + " " + std::string(target),
+        {}, {}, {}});
+
+  auto bundle = archive->fetch_bundle(match->path);
   if (!bundle)
     return std::unexpected(bundle.error());
   auto installed = install_verified_bundle(
