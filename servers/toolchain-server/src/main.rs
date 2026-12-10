@@ -1,39 +1,55 @@
-//! Validation CLI (temporary, until the server proper lands): signs a
-//! catalog with an ed25519 seed and, given an existing minisig file, checks
-//! the Rust signature reproduces it byte-for-byte. This proves the server's
-//! signing matches the openssl/cap-accepted minisig format.
+//! cap toolchain-server: HTTPS toolchain-archive server.
 //!
-//! usage: toolchain-server <catalog.toml> <seed-hex> [existing.minisig]
+//! v1 serves a storage directory of toolchain archives (catalog.toml,
+//! catalog.toml.minisig and the `.tar.zst` bundles) over HTTPS with
+//! server-authenticated TLS (ring backend). mTLS-authenticated uploads and
+//! server-side ed25519 catalog signing are layered on top next.
+//!
+//! Configuration is via environment (all optional, with dev defaults):
+//!   TOOLCHAIN_STORAGE      archive directory to serve   (default ./storage)
+//!   TOOLCHAIN_SERVER_CERT  TLS cert PEM                 (pki/certs/server.crt)
+//!   TOOLCHAIN_SERVER_KEY   TLS key PEM                  (pki/certs/server.key)
+//!   TOOLCHAIN_LISTEN       bind address                 (127.0.0.1:8443)
 
-use std::fs;
+use axum::Router;
+use axum_server::tls_rustls::RustlsConfig;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use tower_http::services::ServeDir;
 
-fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 3 {
-        eprintln!("usage: toolchain-server <catalog.toml> <seed-hex> [existing.minisig]");
-        std::process::exit(2);
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let storage = PathBuf::from(
+        std::env::var("TOOLCHAIN_STORAGE").unwrap_or_else(|_| "storage".into()),
+    );
+    let cert = std::env::var("TOOLCHAIN_SERVER_CERT")
+        .unwrap_or_else(|_| "pki/certs/server.crt".into());
+    let key = std::env::var("TOOLCHAIN_SERVER_KEY")
+        .unwrap_or_else(|_| "pki/certs/server.key".into());
+    let listen: SocketAddr = std::env::var("TOOLCHAIN_LISTEN")
+        .unwrap_or_else(|_| "127.0.0.1:8443".into())
+        .parse()?;
+
+    if !storage.is_dir() {
+        anyhow::bail!(
+            "TOOLCHAIN_STORAGE is not a directory: {}",
+            storage.display()
+        );
     }
-    let catalog = fs::read(&args[1])?;
-    let seed = toolchain_server::seed_from_hex(&args[2])?;
-    let minisig = toolchain_server::sign_catalog_minisig(&catalog, &seed);
 
-    if args.len() > 3 {
-        let existing = fs::read_to_string(&args[3])?;
-        let existing_b64 = toolchain_server::minisig_payload_b64(&existing)?;
-        let mine_b64 = toolchain_server::minisig_payload_b64(&minisig)?;
-        if existing_b64 == mine_b64 {
-            println!(
-                "MATCH: Rust ed25519 signing reproduces the existing minisig \
-                 payload (sig||key_id) byte-for-byte"
-            );
-        } else {
-            println!("MISMATCH:");
-            println!("  existing: {existing_b64}");
-            println!("  mine:     {mine_b64}");
-            std::process::exit(1);
-        }
-    } else {
-        print!("{minisig}");
-    }
+    // Serve the archive directory: catalog.toml, catalog.toml.minisig and
+    // the bundle .tar.zst files. ServeDir streams (bundles are large),
+    // handles path-traversal safety, content types and range requests.
+    let app = Router::new().fallback_service(ServeDir::new(&storage));
+
+    let tls = RustlsConfig::from_pem_file(&cert, &key).await?;
+    eprintln!(
+        "toolchain-server: serving {} at https://{}",
+        storage.display(),
+        listen
+    );
+    axum_server::bind_rustls(listen, tls)
+        .serve(app.into_make_service())
+        .await?;
     Ok(())
 }
