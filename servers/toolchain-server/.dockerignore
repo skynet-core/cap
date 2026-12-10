@@ -1,0 +1,4 @@
+# Build artifacts + private key material must never enter the image build
+# context (certs/keys are mounted at runtime; target/ is rebuild output).
+/target
+/pki/certs
