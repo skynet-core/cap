@@ -324,6 +324,39 @@ build with a structured diagnostic. Installation needs roughly 4× the
 bundle size of free disk (archive + intermediate tar + extracted tree; a
 550 MB bundle peaks at ~4.2 GB).
 
+### `cap new` / `cap init` auto-provision the default toolchain (rustup-like)
+
+When a remote archive is configured, `cap new` and `cap init` ensure the
+platform-default toolchain is present — rustup-like ergonomics:
+
+```sh
+export CAP_TOOLCHAIN_REMOTE=https://<hosted-archives>/cap-toolchains/
+cap new hello   # downloads + installs the default toolchain, records it
+                # as the user default, and writes .cap/config.local.toml
+```
+
+- **Platform default** (family + target): Linux → `gcc`, FreeBSD/macOS →
+  `clang`, Windows → `msvc` (x86_64 / aarch64).
+- **Latest stable**: the highest-version catalog entry for the platform
+  identity — no version pin required.
+- **rustup-like default**: the provisioned toolchain is recorded in
+  `~/.cap/config.toml` `[toolchain]`, the user-level default that
+  `cap build` / `cap test` resolve (see precedence above).
+- **Idempotent**: if a default toolchain is already configured
+  (`~/.cap/config.toml`), `cap new` / `init` do nothing for provisioning —
+  they only record the project's `.cap/config.local.toml`.
+- **Opt-in / silent**: with no `CAP_TOOLCHAIN_REMOTE` and no user default,
+  `cap new` / `init` behave exactly as before (no provisioning, no extra
+  output), so scaffolding works without a configured remote.
+
+The remote archive is the same signed format as a local archive folder
+(`catalog.toml` + `catalog.toml.minisig` + `.tar.zst` bundles), fetched
+over `http(s)://` and verified against cap's embedded ed25519 anchor —
+the identical lifecycle as `CAP_TOOLCHAIN_ARCHIVE`, just remote. The
+downloaded toolchain must support cap's build flags (a GCC 16-class
+compiler — see **Compiler requirement** above); otherwise `cap build`
+fails early with a structured `unsupported-capability` diagnostic.
+
 ## 8. Quick reference
 
 ```sh
