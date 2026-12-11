@@ -6,6 +6,7 @@ module;
 #include <expected>
 #include <filesystem>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -212,6 +213,39 @@ core::Diagnostic invalid(std::string message) {
           {},
           {},
           {}};
+}
+
+/// Apply the CAP_TOOLCHAIN_<PLATFORM>_CC/_CXX/_AR cross toolchain
+/// override (the platform name uppercased). Any member set requires all
+/// three (absolute paths, like the flags); no member set leaves the
+/// flags/config resolution standing.
+/// @param[in] platform const std::string& — Lowercase platform name.
+/// @param[in,out] options BuildOptions& — Tool paths replaced on success.
+/// @return core::Status — Success, or an invalid_input diagnostic.
+/// @throws std::bad_alloc If allocating the diagnostic fails.
+core::Status apply_platform_toolchain_env(const std::string &platform,
+                                          BuildOptions &options) {
+  std::string prefix = "CAP_TOOLCHAIN_";
+  for (char c : platform)
+    prefix += (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+  prefix += "_";
+  const char *cc = std::getenv((prefix + "CC").c_str());
+  const char *cxx = std::getenv((prefix + "CXX").c_str());
+  const char *ar = std::getenv((prefix + "AR").c_str());
+  if (cc == nullptr && cxx == nullptr && ar == nullptr)
+    return {};
+  if (cc == nullptr || cxx == nullptr || ar == nullptr)
+    return std::unexpected(invalid("incomplete " + prefix +
+                                   "CC/CXX/AR override: set all three to "
+                                   "absolute paths"));
+  for (const char *tool : {cc, cxx, ar})
+    if (!fs::path(tool).is_absolute())
+      return std::unexpected(
+          invalid(prefix + "tool paths must be absolute"));
+  options.cc = cc;
+  options.cxx = cxx;
+  options.ar = ar;
+  return {};
 }
 /// Return whether the canonical child path is inside or equal to root.
 /// @param[in] root const fs::path& — Canonical root.
@@ -629,6 +663,12 @@ prepare_inputs(const BuildContext &context_value,
 /// targets.
 /// @param[in] inputs PreparedInputs — Owned validated inputs to complete.
 /// @param[in] runner const core::IProcessRunner& — Tool probe adapter.
+/// @param[in] platform const std::string& — The --platform name this
+///        invocation builds ("linux" = the host).
+/// @param[in] platform_root_subdir bool — Place the invocation under
+///        <build-root>/<platform> (explicit cross platforms and
+///        multi-platform lists; a single linux build keeps the classic
+///        <build-root> layout).
 /// @return core::Result<ExecutionPlan> — Owned execution plan or diagnostic.
 /// @throws std::bad_alloc If allocation fails.
 /// @throws std::length_error If owned storage exceeds its maximum size.
@@ -637,7 +677,8 @@ prepare_inputs(const BuildContext &context_value,
 core::Result<ExecutionPlan>
 prepare_outputs(const BuildOptions &options_value,
                 const BuildContext &context_value, PreparedInputs inputs,
-                const core::IProcessRunner &runner) {
+                const core::IProcessRunner &runner,
+                const std::string &platform, bool platform_root_subdir) {
   const auto &options = options_value;
   const auto &loaded = context_value.loaded;
   const auto &selected = context_value.selected;
@@ -648,6 +689,20 @@ prepare_outputs(const BuildOptions &options_value,
   auto root = resolve_build_root(options, loaded, selected, is_workspace);
   if (!root)
     return std::unexpected(root.error());
+  // Per-platform build root (<build-root>/<platform>) for explicit cross
+  // platforms and multi-platform lists; a single linux build keeps the
+  // classic layout.
+  fs::path root_path = *root;
+  if (platform_root_subdir) {
+    root_path /= platform;
+    std::error_code ec;
+    fs::create_directories(root_path, ec);
+    if (ec)
+      return std::unexpected(invalid("cannot create platform build "
+                                     "directory " +
+                                     root_path.string() + ": " +
+                                     ec.message()));
+  }
   // --platform: cross compilation (cap build --platform). linux (the
   // default) probes the host toolchain exactly as before; any other
   // platform maps to its triple and probes a cross toolchain — a
@@ -655,11 +710,11 @@ prepare_outputs(const BuildOptions &options_value,
   // cross driver must report the platform's own triple.
   std::string cross_target;
   toolchain::HostToolchain host;
-  if (options.platform.has_value() && *options.platform != "linux") {
-    auto spec = toolchain::platform_cross_target(*options.platform);
+  if (platform != "linux") {
+    auto spec = toolchain::platform_cross_target(platform);
     if (!spec)
       return std::unexpected(invalid(
-          "unknown --platform: " + *options.platform +
+          "unknown --platform: " + platform +
           " (valid: linux, windows, freebsd, macos, wasm)"));
     auto probe = toolchain::probe_cross_toolchain(
         {options.cc, options.cxx, options.ar}, runner, spec->triple);
@@ -707,14 +762,14 @@ prepare_outputs(const BuildOptions &options_value,
   // Output paths are deterministic within this invocation and feed the same
   // planner used by the native linker; no compiler starts before this phase
   // ends.
-  std::string reserved = (*root / "cap-XXXXXX").string();
+  std::string reserved = (root_path / "cap-XXXXXX").string();
   if (!::mkdtemp(reserved.data()))
     return std::unexpected(
         invalid("cannot create private invocation directory"));
   const auto invocation = fs::path(reserved);
   // Action cache root: <build root>/.action-cache (created, canonical;
   // wiped with the build root, survives across invocations within it).
-  const fs::path cache_candidate = *root / ".action-cache";
+  const fs::path cache_candidate = root_path / ".action-cache";
   std::error_code cache_ec;
   fs::create_directories(cache_candidate, cache_ec);
   if (cache_ec)
@@ -742,10 +797,7 @@ prepare_outputs(const BuildOptions &options_value,
       // Windows cross builds: the PE linker/driver appends `.exe` when
       // the output has no extension (cargo names target binaries that
       // way too), so the planned artifact carries the suffix up front.
-      const std::string exe_suffix =
-          options.platform.has_value() && *options.platform == "windows"
-              ? ".exe"
-              : "";
+      const std::string exe_suffix = platform == "windows" ? ".exe" : "";
       item.output = (item.directory / ("artifact" + exe_suffix)).string();
     }
   }
@@ -943,7 +995,9 @@ run_standalone(std::span<const std::string_view> args,
       return std::unexpected(context.error());
     // cargo-UX #3 + M1 selection: resolve the toolchain from flags, the
     // project's committed pin (managed store) or .cap/config.local.toml;
-    // a build requires all three tools.
+    // a build requires all three tools. This is the BASE toolchain; each
+    // --platform may override it with the CAP_TOOLCHAIN_<PLATFORM>_*
+    // trio (see apply_platform_toolchain_env).
     cap::toolchain::LocalStoreIo store_io;
     auto toolchain = resolve_project_toolchain(context->loaded.root,
                                                options->cc, options->cxx,
@@ -962,29 +1016,61 @@ run_standalone(std::span<const std::string_view> args,
     options->ar = *toolchain->ar;
     if (context->is_workspace) {
       // The dependency pipeline stage (CONTRACTS.md "Standalone
-      // refinement"): plan, fetch and lock before any build work.
+      // refinement"): plan, fetch and lock before any build work
+      // (platform-independent; runs once).
       auto staged =
           stage_dependencies(*context, *options, filesystem, runner, stop_ref);
       if (!staged)
         return std::unexpected(staged.error());
     }
-    auto inputs = prepare_inputs(*context, filesystem);
-    if (!inputs)
-      return std::unexpected(inputs.error());
-    auto plan = prepare_outputs(*options, *context, std::move(*inputs), runner);
-    if (!plan)
-      return std::unexpected(plan.error());
-    auto actions = execute_targets(plan->targets, context->is_workspace,
-                                   plan->host, plan->cross_target,
-                                   plan->module_scan, runner, filesystem,
-                                   plan->cache_root, stop_ref, runner);
-    if (!actions)
-      return std::unexpected(actions.error());
-    auto db = publish_database(*actions, plan->invocation, filesystem);
-    if (!db)
-      return std::unexpected(db.error());
-    return StandaloneOutput{std::move(plan->artifacts), std::move(plan->built),
-                            std::move(*db), ""};
+    // cap build --platform: a comma-separated list (default: the host).
+    // The pipeline runs once per platform with a per-platform build root
+    // (<build-root>/<platform>, except a single linux build keeps the
+    // classic layout) and per-platform artifact names (artifact.exe for
+    // windows). The first platform's compdb is the reported database;
+    // every platform's compdb lives in its invocation directory.
+    std::vector<std::string> platforms =
+        options->platforms.empty()
+            ? std::vector<std::string>{"linux"}
+            : options->platforms;
+    StandaloneOutput out{{}, {}, "", ""};
+    for (const auto &platform : platforms) {
+      BuildOptions platform_options = *options;
+      if (auto applied =
+              apply_platform_toolchain_env(platform, platform_options);
+          !applied)
+        return std::unexpected(applied.error());
+      const bool platform_root =
+          !(platforms.size() == 1 && platform == "linux");
+      auto inputs = prepare_inputs(*context, filesystem);
+      if (!inputs)
+        return std::unexpected(inputs.error());
+      auto plan = prepare_outputs(platform_options, *context,
+                                  std::move(*inputs), runner, platform,
+                                  platform_root);
+      if (!plan)
+        return std::unexpected(plan.error());
+      auto actions = execute_targets(plan->targets, context->is_workspace,
+                                     plan->host, plan->cross_target,
+                                     plan->module_scan, runner, filesystem,
+                                     plan->cache_root, stop_ref, runner);
+      if (!actions)
+        return std::unexpected(actions.error());
+      auto db = publish_database(*actions, plan->invocation, filesystem);
+      if (!db)
+        return std::unexpected(db.error());
+      out.artifacts.insert(
+          out.artifacts.end(),
+          std::make_move_iterator(plan->artifacts.begin()),
+          std::make_move_iterator(plan->artifacts.end()));
+      out.built.insert(
+          out.built.end(),
+          std::make_move_iterator(plan->built.begin()),
+          std::make_move_iterator(plan->built.end()));
+      if (out.compdb.empty())
+        out.compdb = std::move(*db);
+    }
+    return out;
   } catch (const fs::filesystem_error &error) {
     return std::unexpected(invalid(error.what()));
   }

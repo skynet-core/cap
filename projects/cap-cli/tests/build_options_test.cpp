@@ -49,19 +49,23 @@ int main(int argc, char **argv) {
   assert(cli::build_help().find("--workspace") != std::string_view::npos);
   // No flags at all parses (cargo-UX #3): tools resolve from the project.
   assert(parse({}));
-  // --platform: captured as an optional value; repeated/missing/flag-like
+  // --platform: a comma-separated list, validated against the platform
+  // vocabulary and deduplicated in order; repeated/missing/flag-like
   // values rejected like every other value flag.
   {
     auto plat = parse({"--platform", "windows"});
-    assert(plat && plat->platform.has_value() &&
-           *plat->platform == "windows");
-    auto plat_linux = parse({"--platform", "linux"});
-    assert(plat_linux && plat_linux->platform.has_value() &&
-           *plat_linux->platform == "linux");
+    assert(plat && plat->platforms == std::vector<std::string>{"windows"});
+    auto list = parse({"--platform", "windows,linux,freebsd,wasm,linux"});
+    assert(list && list->platforms ==
+                      std::vector<std::string>{"windows", "linux",
+                                               "freebsd", "wasm"});
     assert(!parse({"--platform"}));
     assert(!parse({"--platform", "--bin"}));
     assert(!parse({"--platform", "wasm", "--platform", "linux"}));
-    assert(parse({})->platform == std::nullopt);
+    assert(!parse({"--platform", "plan9"}));
+    assert(!parse({"--platform", "windows,"})); // empty trailing name
+    assert(!parse({"--platform", ",windows"})); // empty leading name
+    assert(parse({})->platforms.empty());
   }
   assert(!parse({"--help", "--lib"}));
   assert(!parse({"--unknown"}));

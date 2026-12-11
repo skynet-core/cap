@@ -1,4 +1,5 @@
 module;
+#include <algorithm>
 #include <cstddef>
 #include <expected>
 #include <filesystem>
@@ -11,6 +12,7 @@ module;
 
 export module cap.cli.build_options;
 import cap.core.diagnostic;
+import cap.toolchain.host;
 import cap.workspace;
 import cap.manifest;
 
@@ -25,11 +27,13 @@ struct BuildOptions {
   /// Optional registry index file path (required only for Registry-kind
   /// declarations).
   std::optional<std::string> registry_index;
-  /// Optional cross-compilation platform (`cap build --platform`): one of
-  /// linux (host, the default), windows, freebsd, macos, wasm. The name
-  /// vocabulary is validated by the build entry against
-  /// cap.toolchain.host's platform_cross_target.
-  std::optional<std::string> platform;
+  /// Optional cross-compilation platforms (`cap build --platform`): a
+  /// comma-separated list of names from {linux, windows, freebsd, macos,
+  /// wasm}, validated at parse time against cap.toolchain.host's
+  /// platform_cross_target vocabulary (deduplicated, in order). Empty =
+  /// the host default (linux). The build entry loops the pipeline once
+  /// per platform.
+  std::vector<std::string> platforms;
   bool workspace = false, lib = false, help = false;
 };
 struct TargetId {
@@ -65,7 +69,7 @@ std::string_view build_help() {
          "[--cc PATH] [--cxx PATH] [--ar PATH] [--manifest-path PATH] "
          "[--build-root PATH] [--package NAME] "
          "[--bin NAME | --lib] [--workspace] "
-         "[--platform linux|windows|freebsd|macos|wasm]\n"
+         "[--platform NAME[,NAME...]]\n"
          "Tools resolve from flags, else .cap/config.local.toml "
          "[toolchain]; the project is discovered from the working "
          "directory.\n"
@@ -73,7 +77,9 @@ std::string_view build_help() {
          "windows/freebsd/macos/wasm\n"
          "need a cross toolchain — a dedicated one (its own default target "
          "is the platform)\n"
-         "or a clang-based one (cap injects --target=<triple>).\n"
+         "or a clang-based one (cap injects --target=<triple>). A "
+         "comma-separated list builds each platform in turn (per-platform build root); "
+          "a platform's toolchain may be overridden with CAP_TOOLCHAIN_<PLATFORM>_CC/_CXX/_AR.\n"
          "Workspace builds include required local static libraries.\n"
          "Dependency builds add: [--git PATH --curl PATH "
          "--registry-index PATH]\n"
@@ -94,6 +100,36 @@ parse_build_options(std::span<const std::string_view> args) {
       if (value)
         return std::unexpected(invalid("repeated flag: " + std::string(flag)));
       value = true;
+      continue;
+    }
+    if (flag == "--platform") {
+      // Comma-separated platform list; each name validated against the
+      // cap.toolchain.host vocabulary, deduplicated in order.
+      if (!out.platforms.empty())
+        return std::unexpected(invalid("repeated flag: --platform"));
+      if (++i == args.size() || args[i].empty() ||
+          args[i].find('\0') != std::string_view::npos ||
+          args[i].starts_with("--"))
+        return std::unexpected(
+            invalid("missing or invalid value: --platform"));
+      std::string_view list = args[i];
+      for (;;) {
+        const std::size_t comma = list.find(',');
+        const std::string_view name =
+            comma == std::string_view::npos ? list : list.substr(0, comma);
+        if (name.empty())
+          return std::unexpected(
+              invalid("empty --platform name (comma-separated list)"));
+        if (name != "linux" && !cap::toolchain::platform_cross_target(name))
+          return std::unexpected(invalid(
+              "unknown --platform: " + std::string(name) +
+              " (valid: linux, windows, freebsd, macos, wasm)"));
+        if (std::ranges::find(out.platforms, name) == out.platforms.end())
+          out.platforms.emplace_back(name);
+        if (comma == std::string_view::npos)
+          break;
+        list = list.substr(comma + 1);
+      }
       continue;
     }
     std::string *tool = nullptr;
@@ -118,8 +154,6 @@ parse_build_options(std::span<const std::string_view> args) {
       value = &out.curl;
     else if (flag == "--registry-index")
       value = &out.registry_index;
-    else if (flag == "--platform")
-      value = &out.platform;
     else
       return std::unexpected(invalid("unknown flag: " + std::string(flag)));
     if ((tool && !tool->empty()) || (value && value->has_value()))

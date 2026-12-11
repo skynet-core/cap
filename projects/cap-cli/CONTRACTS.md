@@ -399,3 +399,18 @@ P1689R5 scan); module-free builds run on clang-family cross toolchains in
 no-scan mode. `cap run --platform <non-linux>` is rejected (the host cannot
 execute foreign binaries); `cap run --platform linux` behaves like
 `cap run`.
+
+## Platform list + per-platform toolchain overrides (amendment 2026-12-11)
+
+`--platform NAME[,NAME...]` accepts a comma-separated list; every name is
+validated at parse time against the platform vocabulary and deduplicated
+in order. `cap build` runs the pipeline once per platform, in list order:
+per-platform build root `<build-root>/<platform>` (a single `linux`
+invocation keeps the classic `<build-root>` layout), per-platform artifact
+names (`artifact.exe` for windows), the first platform's compdb is the
+reported database (each platform's compdb lives in its invocation
+directory), and the first failing platform fails the invocation.
+Per-platform toolchains: the `CAP_TOOLCHAIN_<PLATFORM>_CC` / `_CXX` / `_AR`
+environment trio overrides the base (flags/config/pin) toolchain for that
+platform — any member set requires all three (absolute paths). `cap run
+--platform` still rejects every value that is not exactly `linux`.

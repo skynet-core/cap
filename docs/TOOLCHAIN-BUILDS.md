@@ -115,19 +115,24 @@ either a project pin (`cap-toolchain.toml`: `family = "clang"`,
 
 ## Cross compilation (`cap build --platform`)
 
-cap cross-compiles under Linux with `cap build --platform NAME`:
+cap cross-compiles under Linux with
+`cap build --platform NAME[,NAME...]` — a comma-separated list builds each
+platform in turn from one invocation (per-platform build root
+`<build-root>/<platform>`; a single `linux` build keeps the classic layout;
+the reported compdb is the first platform's, every platform's compdb lives
+in its invocation directory; the first failing platform fails the call):
 
 | --platform | target triple | what works on a Linux host |
 |---|---|---|
 | `linux` | host (the default) | full builds |
 | `windows` | `x86_64-w64-windows-gnu` | full `.exe` with a clang+mingw-w64 cross toolchain (recipe below) |
-| `freebsd` | `x86_64-unknown-freebsd` | compile + static libraries; binaries need a FreeBSD sysroot (none exists on Linux hosts) |
+| `freebsd` | `x86_64-unknown-freebsd` | full binaries with the FreeBSD base sysroot (recipe below); plain host clang gives compile + static libraries |
 | `macos` | `x86_64-apple-darwin` | compile + static libraries; binaries need the macOS SDK (Apple license — build on macOS) |
 | `wasm` | `wasm32-wasip1` | full `.wasm` binaries with wasi-sdk (recipe below); run them with wasmtime |
 
-How it works: the name maps to a triple (`cap.toolchain.host`'s
+How it works: each name maps to a triple (`cap.toolchain.host`'s
 `platform_cross_target`), then `probe_cross_toolchain` classifies the
-toolchain you pass with `--cc`/`--cxx`/`--ar`:
+platform's toolchain:
 
 - a **clang-based** C++ driver (its `--version` says "clang") may target
   any triple — cap injects `--target=<triple>` into every compile and link
@@ -135,6 +140,14 @@ toolchain you pass with `--cc`/`--cxx`/`--ar`:
 - a **GCC-family** driver must be a *dedicated* cross toolchain: both
   compilers' `-dumpmachine` must agree and match the platform family (no
   flag is injected — GCC drivers reject `--target`).
+
+Per-platform toolchains: `--cc`/`--cxx`/`--ar` flags (or config/pin) give
+the BASE toolchain for the whole call; a platform may override it with the
+`CAP_TOOLCHAIN_<PLATFORM>_CC` / `_CXX` / `_AR` environment trio (any
+member set requires all three; absolute paths). That is how one
+`--platform windows,linux,freebsd,wasm` call uses a different toolchain
+per platform. Without an override the base toolchain is probed for the
+platform and rejected with a clear diagnostic when it cannot target it.
 
 Either way the toolchain must still satisfy cap's compiler contract:
 `-fmodules` is always required; the P1689R5 dependency scan (a GCC 16
@@ -208,13 +221,44 @@ dedicated cross *GCC* toolchain works too when it is GCC 16-class
 (`-fmodules`); older ones (e.g. musl.cc's GCC 11) fail cap's compiler
 contract and are rejected.
 
-### FreeBSD / macOS — compile + static libraries
+### FreeBSD — base.txz sysroot (full binaries)
 
-Host clang + `--platform` injection compiles system-header-free C++ into
-platform objects (FreeBSD ELF / Mach-O 64) and archives them into static
-libraries (`--lib`). Binaries need a sysroot/SDK that does not legitimately
-exist on Linux hosts — build and bundle those on the target platform (CI
-runners) and publish via the toolchain server.
+The FreeBSD release `base.txz` is a legitimate Linux-downloadable sysroot
+(crt objects, libc, headers). Extract it and wire a clang wrapper (the same
+wrapper pattern as the Windows recipe):
+
+```sh
+# one-time: the release base sysroot
+FB=$PWD/.bootstrap/cross/freebsd
+mkdir -p $FB/root && curl -sSfL -o $FB/base.txz \
+  https://download.freebsd.org/releases/amd64/15.1-RELEASE/base.txz
+tar -xf $FB/base.txz -C $FB/root    # usr/lib/crt1.o, libc.a/so, usr/include/...
+
+cat > $PWD/.bootstrap/cross/wrap-freebsd << EOF
+#!/bin/sh
+FB=$FB/root
+exec clang --target=x86_64-unknown-freebsd --sysroot \$FB -B\$FB/usr/lib "\$@"
+EOF
+chmod +x $PWD/.bootstrap/cross/wrap-freebsd
+
+CAP_TOOLCHAIN_FREEBSD_CC=$PWD/.bootstrap/cross/wrap-freebsd \
+CAP_TOOLCHAIN_FREEBSD_CXX=$PWD/.bootstrap/cross/wrap-freebsd \
+CAP_TOOLCHAIN_FREEBSD_AR=/usr/bin/llvm-ar \
+cap build --platform freebsd --manifest-path <dir>/cap.toml
+# -> ELF 64-bit LSB executable, for FreeBSD 15.1 (runs under FreeBSD's loader)
+```
+
+Without the sysroot, plain host clang still compiles system-header-free C++
+into FreeBSD ELF objects + static libraries (`--lib`).
+
+### macOS — compile + static libraries only
+
+Host clang + `--platform macos` compiles system-header-free C++ into Mach-O
+64 objects and archives them into static libraries (`--lib`). Binaries are
+NOT linkable on a Linux host: linking needs the macOS SDK (libSystem, crt)
+which carries an Apple license and exists only on macOS — the host linker
+rejects the Mach-O emulation outright. Build macOS binaries on macOS (or a
+macOS CI runner) and publish them as bundles via the toolchain server.
 
 ### Cross toolchains as bundles (future)
 
