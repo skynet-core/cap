@@ -32,6 +32,7 @@ const char *const kCapUsage =
     "\n"
     "Commands:\n"
     "  build     Resolve, fetch, lock and build targets; emit compile_commands.json\n"
+    "  run       Build one binary target, then run it (program args after --)\n"
     "  test      Discover, build and run *_test.cpp targets\n"
     "  install   Build, then publish the binaries to an install root\n"
     "  new       Create a new project directory (cap.toml + starter sources)\n"
@@ -54,6 +55,8 @@ const char *const kCapUsage =
     "  --help                               Build-command help\n"
     "\n"
     "cap test options:    [--cxx PATH] [--manifest-path PATH]  (cxx else from config)\n"
+    "cap run options:     <build options> [-- PROGRAM-ARGS...]  (build, then run\n"
+    "                                          the single binary with ARGS)\n"
     "cap install options: --standalone [--root DIR], plus the build options above\n"
     "cap new options:     [--binary | --library] NAME   (library is the default)\n"
     "cap init options:    [--binary | --library] [DIR]  (library is the default)\n"
@@ -73,6 +76,20 @@ const char *const kTestUsage =
     "\n"
     "Tests are discovered by convention (*_test.cpp, platform-suffixed).\n"
     "Exits 0 only when every target passes.\n";
+const char *const kRunUsage =
+    "cap run — build one binary target, then run it\n"
+    "\n"
+    "Usage: cap run [<build options>] [-- PROGRAM-ARGS...]\n"
+    "\n"
+    "  <build options>  --cc/--cxx/--ar/--manifest-path/--build-root/... pass\n"
+    "                   through to build (see 'cap build --help')\n"
+    "  --               end of cap options; everything after is the\n"
+    "                   program's argv\n"
+    "\n"
+    "Builds exactly like cap build, then runs the single resulting binary.\n"
+    "The program sees PATH and HOME; its output is captured and printed,\n"
+    "and cap run exits with the program's exit code. Several binary targets:\n"
+    "select one with --bin NAME.\n";
 const char *const kInstallUsage =
     "cap install — build, then publish binaries to an install root\n"
     "\n"
@@ -220,11 +237,44 @@ int main(int argc, char **argv) {
       std::cout << line << '\n';
     return 0;
   }
+  if (argc >= 2 && std::string_view(argv[1]) == "run") {
+    std::signal(SIGINT, request_stop);
+    std::signal(SIGTERM, request_stop);
+    std::vector<std::string_view> args;
+    for (int i = 2; i < argc; ++i)
+      args.emplace_back(argv[i]);
+    // "--" separates build options from the program's argv: help is only
+    // consulted before the separator (everything after it belongs to the
+    // program, cargo-style).
+    bool help = false;
+    for (const auto &arg : args) {
+      if (arg == "--")
+        break;
+      if (arg == "--help" || arg == "-h")
+        help = true;
+    }
+    if (help) {
+      std::cout << kRunUsage;
+      return 0;
+    }
+    auto result = cap::cli::run_command(args, &g_stop);
+    if (!result) {
+      std::cerr << result.error().format() << '\n';
+      return 1;
+    }
+    if (!result->stdout_text.empty())
+      std::cout << result->stdout_text;
+    if (!result->stderr_text.empty())
+      std::cerr << result->stderr_text;
+    // The program's exit code passes through (cargo run); a signal
+    // termination maps to the shell convention 128+signum.
+    return result->exit_code >= 0 ? result->exit_code : 128 - result->exit_code;
+  }
   if (argc < 2 || std::string_view(argv[1]) != "build") {
     cap::core::Diagnostic error;
     error.code = cap::core::ErrorCode::invalid_input;
     error.message =
-        "expected build, test, install, new, init or toolchain command; "
+        "expected build, run, test, install, new, init or toolchain command; "
         "try 'cap --help'";
     std::cerr << error.format() << '\n';
     return 1;

@@ -80,6 +80,37 @@ struct StandaloneOutput {
 core::Result<StandaloneOutput>
 run_standalone(std::span<const std::string_view> args,
                const core::StopToken *stop = nullptr);
+
+/// Result of `cap run`: one built binary executed to completion.
+struct RunOutput {
+  /// std::string — Absolute path of the artifact that ran.
+  std::string artifact;
+  /// int — Program exit code (negative = terminated by signal -signum).
+  int exit_code;
+  /// std::string — Captured program stdout.
+  std::string stdout_text;
+  /// std::string — Captured program stderr.
+  std::string stderr_text;
+};
+/// Build, then run (`cap run`, cargo-UX): resolve and build exactly like
+/// `cap build` — the tokens before `--` are build options — then execute the
+/// single resulting binary with the tokens after `--` as its argv[1..]. The
+/// program's environment is PATH + HOME (the cap-test runner convention);
+/// its output is captured (not streamed) and its exit code is returned
+/// verbatim (negative = signal). A build yielding no binary, only a static
+/// library, or several binaries (select one with --bin) is a diagnostic.
+/// @param[in] args std::span<const std::string_view> — Borrowed tokens after
+///        `run`.
+/// @param[in] stop const core::StopToken* — Optional process-lifetime
+///        cancellation token for the build phase.
+/// @return core::Result<RunOutput> — The executed program's result, or a
+///         core diagnostic.
+/// @throws std::bad_alloc If allocating an owned value fails.
+/// @throws std::length_error If a constructed value exceeds its maximum size.
+/// @throws std::exception If a dependency throws an untranslated exception.
+core::Result<RunOutput>
+run_command(std::span<const std::string_view> args,
+            const core::StopToken *stop = nullptr);
 } // namespace cap::cli
 
 namespace cap::cli {
@@ -899,5 +930,55 @@ run_standalone(std::span<const std::string_view> args,
   } catch (const fs::filesystem_error &error) {
     return std::unexpected(invalid(error.what()));
   }
+}
+
+core::Result<RunOutput> run_command(std::span<const std::string_view> args,
+                                    const core::StopToken *stop) {
+  // Split at the first "--": build options before, program argv after.
+  std::size_t sep = args.size();
+  for (std::size_t i = 0; i < args.size(); ++i)
+    if (args[i] == "--") {
+      sep = i;
+      break;
+    }
+  auto built = run_standalone(args.subspan(0, sep), stop);
+  if (!built)
+    return std::unexpected(built.error());
+  const BuiltArtifact *binary = nullptr;
+  std::string names;
+  std::size_t binaries = 0;
+  for (const auto &artifact : built->built)
+    if (!artifact.library) {
+      ++binaries;
+      if (!names.empty())
+        names += ", ";
+      names += artifact.name;
+      binary = &artifact;
+    }
+  if (binaries == 0)
+    return std::unexpected(invalid(
+        built->built.empty()
+            ? "the build produced no artifacts; cap run needs a binary "
+              "([[bin]]) target"
+            : "the build produced only a static library; cap run needs a "
+              "binary ([[bin]]) target"));
+  if (binaries > 1)
+    return std::unexpected(invalid("multiple binary targets were built (" +
+                                   names +
+                                   "); pass --bin NAME to select one"));
+  core::ProcessSpec spec;
+  spec.argv.emplace_back(binary->path);
+  // Program argv starts AFTER the "--" separator (sep+1; no separator ->
+  // sep == args.size(), the loop body never runs).
+  for (std::size_t i = sep + 1; i < args.size(); ++i)
+    spec.argv.emplace_back(args[i]);
+  // The program sees PATH + HOME — the cap-test runner's env convention.
+  spec.env_allowlist = {"PATH", "HOME"};
+  core::LocalProcessRunner runner;
+  auto ran = runner.run(spec);
+  if (!ran)
+    return std::unexpected(ran.error());
+  return RunOutput{binary->path, ran->exit_code,
+                   std::move(ran->stdout_text), std::move(ran->stderr_text)};
 }
 } // namespace cap::cli

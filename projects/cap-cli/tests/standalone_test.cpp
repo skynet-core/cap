@@ -393,4 +393,86 @@ int main(int argc, char **argv) {
       assert(!fs::exists(entry.path() / "compile_commands.json"));
   assert(read(transitive->compdb) == transitive_db);
   assert(read(transitive->artifacts[0]) == transitive_artifact);
+
+  // === cap run: build + execute (cargo-UX) ===
+  {
+    fs::path runpkg = root / "run-pkg", runbuild = root / "run-build";
+    fs::create_directories(runpkg);
+    fs::create_directories(runbuild);
+    write(runpkg / "hello.cpp",
+          "#include <cstdio>\n"
+          "int main(int argc, char **argv) {\n"
+          "  std::printf(\"hello-run\\n\");\n"
+          "  if (argc > 1)\n"
+          "    std::printf(\"arg:%s\\n\", argv[1]);\n"
+          "  return argc > 2 ? 3 : 0;\n"
+          "}\n");
+    write(runpkg / "other.cpp", "int main() { return 0; }\n");
+    const std::string one_bin =
+        "manifest-version = 1\n[package]\nname = \"runpkg\"\nversion = \"1\"\n"
+        "[[bin]]\nname = \"runpkg\"\nentry = \"hello.cpp\"\n";
+    write(runpkg / "cap.toml", one_bin);
+
+    /// Build+run tokens with the real tools (plus any trailing tokens).
+    auto run_args = [&](const std::vector<std::string> &tail) {
+      std::vector<std::string> v{"--cc",
+                                 argv[1],
+                                 "--cxx",
+                                 argv[2],
+                                 "--ar",
+                                 argv[3],
+                                 "--manifest-path",
+                                 (runpkg / "cap.toml").string(),
+                                 "--build-root",
+                                 runbuild.string()};
+      v.insert(v.end(), tail.begin(), tail.end());
+      return v;
+    };
+    auto runcall = [&](const std::vector<std::string> &v) {
+      std::vector<std::string_view> views(v.begin(), v.end());
+      return cap::cli::run_command(views);
+    };
+
+    // --- build, run with a program arg, exit code 0 ---
+    auto r = runcall(run_args({"--", "world"}));
+    if (!r) {
+      std::fprintf(stderr, "run failed: %s\n", r.error().message.c_str());
+      return 1;
+    }
+    if (r->exit_code != 0) {
+      std::fprintf(stderr,
+                   "run exit=%d artifact=%s\nstdout=%s\nstderr=%s\n",
+                   r->exit_code, r->artifact.c_str(), r->stdout_text.c_str(),
+                   r->stderr_text.c_str());
+      return 1;
+    }
+    assert(r->stdout_text.find("hello-run") != std::string::npos);
+    assert(r->stdout_text.find("arg:world") != std::string::npos);
+    assert(fs::is_regular_file(r->artifact));
+
+    // --- the program's non-zero exit code propagates (not an error) ---
+    r = runcall(run_args({"--", "x", "y"}));
+    assert(r && r->exit_code == 3);
+
+    // --- no "--": runs with no program args ---
+    r = runcall(run_args({}));
+    assert(r && r->exit_code == 0 &&
+           r->stdout_text.find("hello-run") != std::string::npos);
+
+    // --- several binaries: diagnostic; --bin selects one ---
+    write(runpkg / "cap.toml",
+          one_bin + "[[bin]]\nname = \"other\"\nentry = \"other.cpp\"\n");
+    r = runcall(run_args({"--"}));
+    assert(!r && r.error().message.find("--bin") != std::string::npos);
+    r = runcall(run_args({"--bin", "other", "--"}));
+    assert(r && r->exit_code == 0);
+
+    // --- library-only target: diagnostic ---
+    write(runpkg / "cap.toml",
+          "manifest-version = 1\n[package]\nname = \"runpkg\"\nversion = \"1\"\n"
+          "[lib]\nname = \"runpkg\"\ntype = \"static\"\n"
+          "sources = [\"hello.cpp\"]\n");
+    r = runcall(run_args({"--"}));
+    assert(!r && r.error().message.find("library") != std::string::npos);
+  }
 }

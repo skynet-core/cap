@@ -365,3 +365,20 @@ behavior: tools stay nullopt and the caller reports the not-configured
 diagnostic. Explicit flags and configured tools always win over the
 default. Rationale: rustup-like UX — an unconfigured project must build
 with the host default, never fail for lack of configuration.
+
+## Frozen run slice — `cap run` (amendment 2026-12-11)
+
+`cap run [<build options>] [-- PROGRAM-ARGS...]` (cargo-UX): the tokens
+before `--` are build options and go through `run_standalone` unchanged
+(toolchain resolution, pin/default selection, workspace selection,
+incremental build, compdb); the tokens after `--` become the program's
+`argv[1..]`. The command requires exactly one binary artifact: zero or a
+library-only build, or several binaries without `--bin NAME`, is an
+invalid_input diagnostic. The program runs via `cap.core.IProcessRunner`
+(direct argv, no shell) with `PATH` and `HOME` in its environment — the
+cap-test runner convention — no timeout; its stdout/stderr are captured
+and printed by `main` after exit, and `cap run` exits with the program's
+exit code (signal termination maps to 128+signum). `cap run --help` prints
+the run usage; `--help` after `--` belongs to the program. Output capture
+(not streaming) is a v1 limitation: interactive stdio programs are not
+supported yet.
