@@ -57,6 +57,34 @@ int main() {
               "-fdeps-format=p1689r5", "-fdeps-target=/out/importer.o",
               "-fdeps-file=/out/importer.json", "/src/importer.cpp"}));
   assert(!plan_module_scan(compile, "relative.json"));
+
+  // --- cross compilation: the --target slot after the tool is kept in
+  //     the scan projection (the scan compiles for the build's target) ---
+  {
+    const Action cross{ActionKind::compile,
+                       "/work dir",
+                       {"/tools/clang++", "--target=wasm32-wasip1",
+                        "-std=c++26", "-fmodules", "-I", "/include dir",
+                        "-c", "/src/cross.cpp", "-o", "/out/cross.o"},
+                       {"/src/cross.cpp"},
+                       {"/out/cross.o"}};
+    auto scan = plan_module_scan(cross, "/out/reports/cross.json");
+    assert(scan);
+    assert((*scan ==
+            std::vector<std::string>{
+                "/tools/clang++", "--target=wasm32-wasip1", "-std=c++26",
+                "-fmodules", "-I", "/include dir", "-M", "-MF", "/dev/null",
+                "-fdeps-format=p1689r5", "-fdeps-target=/out/cross.o",
+                "-fdeps-file=/out/reports/cross.json", "/src/cross.cpp"}));
+    // An empty --target= value is rejected.
+    const Action bad{ActionKind::compile,
+                     "/work dir",
+                     {"/tools/clang++", "--target=", "-std=c++26",
+                      "-fmodules", "-c", "/src/a.cpp", "-o", "/out/a.o"},
+                     {"/src/a.cpp"},
+                     {"/out/a.o"}};
+    assert(!plan_module_scan(bad, "/out/reports/a.json"));
+  }
   auto wrong_kind = compile;
   wrong_kind.kind = ActionKind::link;
   assert(!plan_module_scan(wrong_kind, "/report.json"));

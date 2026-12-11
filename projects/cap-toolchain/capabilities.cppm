@@ -57,14 +57,21 @@ core::Result<BuildCapabilities> probe_build_capabilities(
     const std::string &cxx, const core::IProcessRunner &runner);
 
 /// Enforce cap's required capabilities on a probed compiler.
+/// `-fmodules` is always required. The P1689R5 dependency scan is required
+/// only when `needs_scan` (the default): builds with C++ module (.cppm)
+/// sources need it for module ordering; module-free builds (including the
+/// cross `--platform` clang-family toolchains, which lack -fdeps-format)
+/// run with the scan disabled.
 /// @param[in] caps const BuildCapabilities& — Probed capabilities.
 /// @param[in] cxx const std::string& — Compiler path for the diagnostic.
-/// @return core::Status — Success when both features are present;
+/// @param[in] needs_scan bool — Require the P1689R5 dependency scan.
+/// @return core::Status — Success when the required features are present;
 ///         unsupported_capability naming the missing flags, the compiler
 ///         and the GCC-16-class requirement otherwise.
 /// @throws std::bad_alloc If constructing the diagnostic fails.
 core::Status require_build_capabilities(const BuildCapabilities &caps,
-                                         const std::string &cxx);
+                                         const std::string &cxx,
+                                         bool needs_scan = true);
 
 } // namespace cap::toolchain
 
@@ -128,13 +135,14 @@ core::Result<BuildCapabilities> probe_build_capabilities(
 }
 
 core::Status require_build_capabilities(const BuildCapabilities &caps,
-                                         const std::string &cxx) {
-  if (caps.fmodules && caps.deps_format)
+                                         const std::string &cxx,
+                                         bool needs_scan) {
+  if (caps.fmodules && (caps.deps_format || !needs_scan))
     return {};
   std::string missing;
   if (!caps.fmodules)
     missing += "-fmodules";
-  if (!caps.deps_format) {
+  if (!caps.deps_format && needs_scan) {
     if (!missing.empty())
       missing += " and ";
     missing += "-fdeps-format=p1689r5 (P1689R5 dependency scanning)";

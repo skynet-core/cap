@@ -113,6 +113,117 @@ either a project pin (`cap-toolchain.toml`: `family = "clang"`,
 (`~/.cap/config.toml [toolchain]`, rustup-style, written by
 `cap new`/`init` when a remote is configured).
 
+## Cross compilation (`cap build --platform`)
+
+cap cross-compiles under Linux with `cap build --platform NAME`:
+
+| --platform | target triple | what works on a Linux host |
+|---|---|---|
+| `linux` | host (the default) | full builds |
+| `windows` | `x86_64-w64-windows-gnu` | full `.exe` with a clang+mingw-w64 cross toolchain (recipe below) |
+| `freebsd` | `x86_64-unknown-freebsd` | compile + static libraries; binaries need a FreeBSD sysroot (none exists on Linux hosts) |
+| `macos` | `x86_64-apple-darwin` | compile + static libraries; binaries need the macOS SDK (Apple license — build on macOS) |
+| `wasm` | `wasm32-wasip1` | full `.wasm` binaries with wasi-sdk (recipe below); run them with wasmtime |
+
+How it works: the name maps to a triple (`cap.toolchain.host`'s
+`platform_cross_target`), then `probe_cross_toolchain` classifies the
+toolchain you pass with `--cc`/`--cxx`/`--ar`:
+
+- a **clang-based** C++ driver (its `--version` says "clang") may target
+  any triple — cap injects `--target=<triple>` into every compile and link
+  action;
+- a **GCC-family** driver must be a *dedicated* cross toolchain: both
+  compilers' `-dumpmachine` must agree and match the platform family (no
+  flag is injected — GCC drivers reject `--target`).
+
+Either way the toolchain must still satisfy cap's compiler contract:
+`-fmodules` is always required; the P1689R5 dependency scan (a GCC 16
+feature — clang lacks it) is required only for builds with C++ module
+(`.cppm`) sources. Module-free builds run on any probed-OK toolchain in
+"no-scan mode" (the clang-family cross toolchains below); a toolchain that
+fails the probe is rejected before any build work. Windows link outputs
+carry the `.exe` suffix the PE driver appends (cargo names target binaries
+that way too). `cap run --platform <non-linux>` is rejected with a clear
+diagnostic: the host cannot execute foreign binaries (build cross targets
+with `cap build`; run wasm with wasmtime). x86_64 only in v1.
+
+Note the split: `--platform` is a build-side vocabulary; the *catalog*
+target whitelist (bundle distribution) separately covers
+freebsd/darwin/msvc but not `*-windows-gnu`/`wasm32-*` — publishing cross
+bundles for those needs a whitelist amendment (owner decision, like MinGW).
+
+### WebAssembly — wasi-sdk (full binaries)
+
+```sh
+# one-time: fetch a relocatable wasi-sdk (github.com/WebAssembly/wasi-sdk)
+SDK=$PWD/.bootstrap/cross/wasi-sdk
+cap build --platform wasm \
+  --cc $SDK/bin/clang --cxx $SDK/bin/clang++ --ar $SDK/bin/llvm-ar \
+  --manifest-path <dir>/cap.toml
+# -> .cap/build/<inv>/…/artifact  (WebAssembly MVP module)
+wasmtime run <artifact>; echo $?     # the program's exit code
+```
+
+Known constraint: cap compiles every C++ source in module mode, and
+wasi-sdk 34's libc++ cannot build the `<cstdio>` module for wasm (wchar.h
+redefinitions + the `signal.h` guard). Fixtures without system headers
+(e.g. `int main() { return 42; }`) build and run fine; header-using wasm
+code waits on a wasi-sdk/libc++ module fix.
+
+### Windows — clang + a relocatable mingw-w64 tree (full .exe)
+
+cap needs a clang-based driver (the module contract) *and* mingw-w64
+headers/runtime for the Windows ABI. Where no mingw-w64 is system-installed
+under `/usr`, wire a **wrapper driver** — the same pattern as the bundles'
+`bin/cc` wrappers — and point `--cc`/`--cxx` at it:
+
+```sh
+# one-time: relocatable mingw-w64 (musl.cc) — extract anywhere
+M=$PWD/.bootstrap/cross/musl-mingw
+cat > $PWD/.bootstrap/cross/wrap-mingw <<EOF
+#!/bin/sh
+M=$M
+exec clang --target=x86_64-w64-windows-gnu \\
+  -isystem \$M/x86_64-w64-mingw32/include \\
+  -isystem \$M/x86_64-w64-mingw32/include/c++/11.2.1 \\
+  -isystem \$M/x86_64-w64-mingw32/include/c++/11.2.1/x86_64-w64-mingw32 \\
+  -B\$M/x86_64-w64-mingw32/lib \\
+  -L\$M/x86_64-w64-mingw32/lib \\
+  -L\$M/lib/gcc/x86_64-w64-mingw32/11.2.1 \\
+  "\$@"
+EOF
+chmod +x $PWD/.bootstrap/cross/wrap-mingw
+cap build --platform windows \
+  --cc $PWD/.bootstrap/cross/wrap-mingw \
+  --cxx $PWD/.bootstrap/cross/wrap-mingw \
+  --ar $M/bin/x86_64-w64-mingw32-ar \
+  --manifest-path <dir>/cap.toml
+# -> .cap/build/<inv>/…/artifact  (PE32+ executable for MS Windows)
+```
+
+cap injects `--target=x86_64-w64-windows-gnu` (the wrapper's own
+`--target` is the same triple — harmless duplicate). The wrapper's
+`--version` reports clang, so cap classifies it as clang-based. A
+dedicated cross *GCC* toolchain works too when it is GCC 16-class
+(`-fmodules`); older ones (e.g. musl.cc's GCC 11) fail cap's compiler
+contract and are rejected.
+
+### FreeBSD / macOS — compile + static libraries
+
+Host clang + `--platform` injection compiles system-header-free C++ into
+platform objects (FreeBSD ELF / Mach-O 64) and archives them into static
+libraries (`--lib`). Binaries need a sysroot/SDK that does not legitimately
+exist on Linux hosts — build and bundle those on the target platform (CI
+runners) and publish via the toolchain server.
+
+### Cross toolchains as bundles (future)
+
+The clean long-term story: cross toolchains as signed bundles on the
+toolchain server (`family=clang`, `target=<cross triple>`), selected by
+pin/user-default like any other bundle. The build pipeline in this document
+already produces that shape; the cross triples above are the starting
+vocabulary.
+
 ## How cap consumes a bundle
 
 Local (no server):

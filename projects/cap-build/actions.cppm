@@ -57,6 +57,11 @@ struct CompileRequest {
   std::vector<std::string> include_dirs;
   /// bool — Enable C++ module mode; required for .cppm sources.
   bool cxx_modules = false;
+  /// std::string — Cross-compilation target triple. Nonempty injects
+  /// `--target=<triple>` right after the tool in the compile argv (the
+  /// cap build --platform path for clang-driven toolchains); empty means
+  /// the host target (no flag). Must be NUL-free.
+  std::string target = {};
 };
 
 /// Owned inputs for planning an archive of ordered object files.
@@ -88,6 +93,11 @@ struct LinkRequest {
       dependent_archives,
       /// std::vector<std::string> — Ordered resolved absolute SDK operands.
       system_libraries;
+  /// std::string — Cross-compilation target triple. Nonempty injects
+  /// `--target=<triple>` right after the tool in the link argv (the cap
+  /// build --platform path); empty means the host target (no flag). Must
+  /// be NUL-free.
+  std::string target = {};
 };
 
 /// Caller-resolved archive identity, output and direct link requirements.
@@ -221,12 +231,18 @@ cap::core::Result<Action> plan_compile(const CompileRequest &r) {
                            r.standard == "c++23" || r.standard == "c++26";
   if (!path_ok(r.tool) || !path_ok(r.directory) || !path_ok(r.source) ||
       !path_ok(r.output) || !paths_ok(r.include_dirs) || !standard_ok ||
+      r.target.find('\0') != std::string::npos ||
       language == SourceLanguage::unknown ||
       (!cpp && r.standard.starts_with("c++")) ||
       (cpp && !r.standard.starts_with("c++")) || (module && !cpp) ||
       (r.cxx_modules && !cpp) || (module && !r.cxx_modules))
     return invalid("invalid compile action request");
-  std::vector<std::string> argv{r.tool, "-std=" + r.standard};
+  std::vector<std::string> argv{r.tool};
+  // Cross compilation (cap build --platform): the --target flag comes
+  // first so the module-scan validator can skip a known slot.
+  if (!r.target.empty())
+    argv.emplace_back("--target=" + r.target);
+  argv.emplace_back("-std=" + r.standard);
   if (r.cxx_modules)
     argv.emplace_back("-fmodules");
   if (module)
@@ -257,6 +273,7 @@ cap::core::Result<Action> plan_archive(const ArchiveRequest &r) {
 
 cap::core::Result<Action> plan_link(const LinkRequest &r) {
   if (!path_ok(r.tool) || !path_ok(r.directory) || !path_ok(r.output) ||
+      r.target.find('\0') != std::string::npos ||
       (r.objects.empty() && r.dependent_archives.empty()) ||
       !paths_ok(r.objects) || !paths_ok(r.dependent_archives) ||
       !paths_ok(r.system_libraries))
@@ -266,7 +283,13 @@ cap::core::Result<Action> plan_link(const LinkRequest &r) {
                 r.dependent_archives.end());
   inputs.insert(inputs.end(), r.system_libraries.begin(),
                 r.system_libraries.end());
-  std::vector<std::string> argv{r.tool, "-o", r.output};
+  std::vector<std::string> argv{r.tool};
+  // Cross compilation (cap build --platform): the link driver gets the
+  // same --target flag as the compile actions.
+  if (!r.target.empty())
+    argv.emplace_back("--target=" + r.target);
+  argv.emplace_back("-o");
+  argv.emplace_back(r.output);
   argv.insert(argv.end(), inputs.begin(), inputs.end());
   return Action{ActionKind::link,
                 r.directory,

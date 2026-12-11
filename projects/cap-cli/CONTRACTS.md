@@ -382,3 +382,20 @@ exit code (signal termination maps to 128+signum). `cap run --help` prints
 the run usage; `--help` after `--` belongs to the program. Output capture
 (not streaming) is a v1 limitation: interactive stdio programs are not
 supported yet.
+
+## Frozen cross slice — `cap build --platform` (amendment 2026-12-11)
+
+`cap build [--platform NAME]` cross-compiles under the host. NAME ∈
+{linux, windows, freebsd, macos, wasm} (default linux; an unknown name is
+invalid_input at the build entry, before any toolchain probe). The name
+maps through cap.toolchain.host's `platform_cross_target`, and the
+toolchain is probed by `probe_cross_toolchain`: clang-family drivers get
+`--target=<triple>` injected into every compile/link action; dedicated
+GCC-family cross drivers must report the platform's own triple. Windows
+link artifacts are planned as `artifact.exe` (the PE driver appends `.exe`;
+cargo names target binaries that way); other platforms keep `artifact`.
+Builds with `.cppm` module sources require a GCC 16-class compiler (the
+P1689R5 scan); module-free builds run on clang-family cross toolchains in
+no-scan mode. `cap run --platform <non-linux>` is rejected (the host cannot
+execute foreign binaries); `cap run --platform linux` behaves like
+`cap run`.

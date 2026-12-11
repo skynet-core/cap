@@ -182,6 +182,14 @@ struct ExecutionPlan {
   std::vector<BuiltArtifact> built;
   /// toolchain::HostToolchain — Probed explicit tools.
   toolchain::HostToolchain host;
+  /// std::string — Cross-compilation `--target=<triple>` flag injected into
+  /// compile/link actions (empty for host builds and dedicated cross
+  /// toolchains; cap build --platform).
+  std::string cross_target;
+  /// bool — Run the per-action P1689R5 module scan (false only for
+  /// module-free builds on compilers without -fdeps-format support — the
+  /// cross --platform clang-family path; the CLI enforces module-free).
+  bool module_scan = true;
   /// fs::path — Action cache root (<build root>/.action-cache; created
   /// and canonical; CONTRACTS.md "Refinement — depfile prerequisites in
   /// the action key": the CLI enables the compile action cache here).
@@ -399,6 +407,12 @@ visible_modules(const std::set<std::size_t> &members,
 /// @param[in] prepared const std::vector<Prepared>& — Validated target inputs.
 /// @param[in] is_workspace bool — Enable closure-scoped module bindings.
 /// @param[in] host const toolchain::HostToolchain& — Probed explicit tools.
+/// @param[in] cross_target const std::string& — Cross-compilation
+///        `--target=<triple>` flag injected into every compile/link action
+///        (empty for host builds and dedicated cross toolchains).
+/// @param[in] module_scan bool — Run the per-action P1689R5 module scan
+///        (false: no-scan mode for module-free builds on compilers without
+///        -fdeps-format support).
 /// @param[in] runner const core::IProcessRunner& — Process adapter.
 /// @param[in] filesystem const core::IFileSystem& — Scan report reader and
 /// atomic private mapper writer.
@@ -413,6 +427,7 @@ visible_modules(const std::set<std::size_t> &members,
 core::Result<std::vector<build::Action>>
 execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
                 const toolchain::HostToolchain &host,
+                const std::string &cross_target, bool module_scan,
                 const core::IProcessRunner &runner,
                 const core::IFileSystem &filesystem,
                 const fs::path &cache_root, const core::StopToken &stop,
@@ -447,12 +462,12 @@ execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
            directory.string(), item.target.sources[i],
            (directory / ("object-" + std::to_string(i) + ".o")).string(),
            is_c ? item.c_standard : item.cpp_standard, item.target.includes,
-           !is_c});
+           !is_c, cross_target});
     }
     if (item.target.library) {
       auto result = build::run_native_archive(
           {directory.string(), host.tools.archiver, item.output,
-           std::move(compiles), std::move(modules)},
+           std::move(compiles), std::move(modules), module_scan},
           runner, filesystem, regular, &schedule, &cache, &async_runner);
       if (!result)
         return std::unexpected(result.error());
@@ -464,7 +479,8 @@ execute_targets(const std::vector<Prepared> &prepared, bool is_workspace,
       build::NativeBinaryRequest request{
           directory.string(), host.tools.cpp_compiler,
           item.output,        std::move(compiles),
-          item.links,         std::move(modules)};
+          item.links,         std::move(modules),
+          cross_target,       module_scan};
       auto result = build::run_native_binary(request, runner, filesystem,
                                              regular, &schedule, &cache,
                                              &async_runner);
@@ -632,26 +648,58 @@ prepare_outputs(const BuildOptions &options_value,
   auto root = resolve_build_root(options, loaded, selected, is_workspace);
   if (!root)
     return std::unexpected(root.error());
-  auto host = toolchain::probe_host_toolchain(
-      {options.cc, options.cxx, options.ar}, runner);
-  if (!host)
-    return std::unexpected(host.error());
+  // --platform: cross compilation (cap build --platform). linux (the
+  // default) probes the host toolchain exactly as before; any other
+  // platform maps to its triple and probes a cross toolchain — a
+  // clang-based driver gets an injected --target=<triple>, a dedicated
+  // cross driver must report the platform's own triple.
+  std::string cross_target;
+  toolchain::HostToolchain host;
+  if (options.platform.has_value() && *options.platform != "linux") {
+    auto spec = toolchain::platform_cross_target(*options.platform);
+    if (!spec)
+      return std::unexpected(invalid(
+          "unknown --platform: " + *options.platform +
+          " (valid: linux, windows, freebsd, macos, wasm)"));
+    auto probe = toolchain::probe_cross_toolchain(
+        {options.cc, options.cxx, options.ar}, runner, spec->triple);
+    if (!probe)
+      return std::unexpected(probe.error());
+    host = std::move(probe->host);
+    cross_target = std::move(probe->inject_target);
+  } else {
+    auto probed = toolchain::probe_host_toolchain(
+        {options.cc, options.cxx, options.ar}, runner);
+    if (!probed)
+      return std::unexpected(probed.error());
+    host = std::move(*probed);
+  }
   // M3 pre-flight: the resolved C++ compiler must accept cap's module
   // and dependency flags BEFORE any build work (fail early with a
   // structured diagnostic instead of a raw mid-build compiler error).
-  auto caps = toolchain::probe_build_capabilities(host->tools.cpp_compiler,
+  auto caps = toolchain::probe_build_capabilities(host.tools.cpp_compiler,
                                                   runner);
   if (!caps)
     return std::unexpected(caps.error());
-  auto required =
-      toolchain::require_build_capabilities(*caps, host->tools.cpp_compiler);
+  // The P1689R5 dependency scan is required for builds with C++ module
+  // (.cppm) sources (module ordering); module-free builds run on any
+  // compiler with cap's module mode — the cross --platform clang-family
+  // toolchains lack -fdeps-format support and build in no-scan mode.
+  bool has_modules = false;
+  for (const auto &item : prepared)
+    for (const auto &source : item.target.sources)
+      if (source.ends_with(".cppm"))
+        has_modules = true;
+  auto required = toolchain::require_build_capabilities(
+      *caps, host.tools.cpp_compiler, has_modules);
   if (!required)
     return std::unexpected(required.error());
+  const bool module_scan = caps->deps_format;
 
   for (auto &[member_index, fact] : facts) {
     const auto &library = *loaded.members[member_index].manifest.library;
     auto resolved = toolchain::resolve_system_libraries(
-        *host, library.system_libraries, runner);
+        host, library.system_libraries, runner);
     if (!resolved)
       return std::unexpected(resolved.error());
     fact.system_libraries = std::move(*resolved);
@@ -690,8 +738,16 @@ prepare_outputs(const BuildOptions &options_value,
       item.output =
           (item.directory / ("lib" + item.target.name + ".a")).string();
       facts[item.id.member].output = item.output;
-    } else
-      item.output = (item.directory / "artifact").string();
+    } else {
+      // Windows cross builds: the PE linker/driver appends `.exe` when
+      // the output has no extension (cargo names target binaries that
+      // way too), so the planned artifact carries the suffix up front.
+      const std::string exe_suffix =
+          options.platform.has_value() && *options.platform == "windows"
+              ? ".exe"
+              : "";
+      item.output = (item.directory / ("artifact" + exe_suffix)).string();
+    }
   }
   std::vector<build::ArchiveLinkFact> archive_facts;
   for (const auto &[_, fact] : facts)
@@ -717,7 +773,7 @@ prepare_outputs(const BuildOptions &options_value,
       if (is_workspace)
         for (auto dep : dependencies.binary_edges[id.member][*id.bin])
           direct.push_back(member_id(dep));
-      auto sdk = toolchain::resolve_system_libraries(*host, item.sdk, runner);
+      auto sdk = toolchain::resolve_system_libraries(host, item.sdk, runner);
       if (!sdk)
         return std::unexpected(sdk.error());
       auto links = build::plan_link_inputs(direct, archive_facts, *sdk);
@@ -728,7 +784,8 @@ prepare_outputs(const BuildOptions &options_value,
   }
 
   return ExecutionPlan{std::move(prepared), invocation, std::move(artifacts),
-                       std::move(built), std::move(*host),
+                       std::move(built), std::move(host),
+                       std::move(cross_target), module_scan,
                        std::move(canonical_cache)};
 }
 
@@ -918,7 +975,8 @@ run_standalone(std::span<const std::string_view> args,
     if (!plan)
       return std::unexpected(plan.error());
     auto actions = execute_targets(plan->targets, context->is_workspace,
-                                   plan->host, runner, filesystem,
+                                   plan->host, plan->cross_target,
+                                   plan->module_scan, runner, filesystem,
                                    plan->cache_root, stop_ref, runner);
     if (!actions)
       return std::unexpected(actions.error());
@@ -941,6 +999,15 @@ core::Result<RunOutput> run_command(std::span<const std::string_view> args,
       sep = i;
       break;
     }
+  // cap run executes the built binary on the host: a cross-built binary
+  // cannot run here — reject early with a clear diagnostic instead of an
+  // exec failure (cross targets are built with cap build).
+  for (std::size_t i = 0; i < sep; ++i)
+    if (args[i] == "--platform" && i + 1 < sep && args[i + 1] != "linux")
+      return std::unexpected(invalid(
+          "cap run executes the built binary on the host; --platform " +
+          std::string(args[i + 1]) +
+          " binaries cannot run here — build them with cap build"));
   auto built = run_standalone(args.subspan(0, sep), stop);
   if (!built)
     return std::unexpected(built.error());

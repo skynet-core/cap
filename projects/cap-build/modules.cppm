@@ -310,14 +310,24 @@ plan_module_scan(const Action &action, std::string_view report_path) {
   const auto &a = action.arguments;
   if (std::ranges::any_of(a, [](const auto &arg) { return arg.empty(); }))
     return invalid("compile action contains an empty argument");
-  if (a[1] != "-std=c++20" && a[1] != "-std=c++23" && a[1] != "-std=c++26")
+  // Cross-compilation target flag (cap build --platform): the planner puts
+  // it right after the tool; the scan projection below keeps it, so the
+  // module scan compiles for the same target as the build.
+  std::size_t i = 1;
+  if (i < a.size() && a[i].starts_with("--target=")) {
+    if (a[i].size() <= std::string_view("--target=").size())
+      return invalid("compile action has an empty cross target");
+    ++i;
+  }
+  if (i >= a.size() || (a[i] != "-std=c++20" && a[i] != "-std=c++23" &&
+                        a[i] != "-std=c++26"))
     return invalid("module scan requires a C++ compile action");
   const auto &source = action.inputs.front();
   const bool module_source = source.ends_with(".cppm");
   if (!(source.ends_with(".cc") || source.ends_with(".cpp") ||
         source.ends_with(".cxx") || module_source))
     return invalid("module scan requires a planned C++ source");
-  std::size_t i = 2;
+  ++i;
   if (i < a.size() && a[i] == "-fmodules")
     ++i;
   else

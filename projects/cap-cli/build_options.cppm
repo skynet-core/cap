@@ -25,6 +25,11 @@ struct BuildOptions {
   /// Optional registry index file path (required only for Registry-kind
   /// declarations).
   std::optional<std::string> registry_index;
+  /// Optional cross-compilation platform (`cap build --platform`): one of
+  /// linux (host, the default), windows, freebsd, macos, wasm. The name
+  /// vocabulary is validated by the build entry against
+  /// cap.toolchain.host's platform_cross_target.
+  std::optional<std::string> platform;
   bool workspace = false, lib = false, help = false;
 };
 struct TargetId {
@@ -59,10 +64,16 @@ std::string_view build_help() {
   return "Build standalone targets or selected workspace targets:\n"
          "[--cc PATH] [--cxx PATH] [--ar PATH] [--manifest-path PATH] "
          "[--build-root PATH] [--package NAME] "
-         "[--bin NAME | --lib] [--workspace]\n"
+         "[--bin NAME | --lib] [--workspace] "
+         "[--platform linux|windows|freebsd|macos|wasm]\n"
          "Tools resolve from flags, else .cap/config.local.toml "
          "[toolchain]; the project is discovered from the working "
          "directory.\n"
+         "--platform cross-compiles for another platform (default linux): "
+         "windows/freebsd/macos/wasm\n"
+         "need a cross toolchain — a dedicated one (its own default target "
+         "is the platform)\n"
+         "or a clang-based one (cap injects --target=<triple>).\n"
          "Workspace builds include required local static libraries.\n"
          "Dependency builds add: [--git PATH --curl PATH "
          "--registry-index PATH]\n"
@@ -107,6 +118,8 @@ parse_build_options(std::span<const std::string_view> args) {
       value = &out.curl;
     else if (flag == "--registry-index")
       value = &out.registry_index;
+    else if (flag == "--platform")
+      value = &out.platform;
     else
       return std::unexpected(invalid("unknown flag: " + std::string(flag)));
     if ((tool && !tool->empty()) || (value && value->has_value()))

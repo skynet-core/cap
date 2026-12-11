@@ -54,6 +54,16 @@ struct NativeBinaryRequest {
   /// std::optional<ModuleMap> — Disengaged preserves standalone behavior;
   /// engaged provides caller-approved external BMI bindings for workspace use.
   std::optional<ModuleMap> workspace_modules{};
+  /// std::string — Cross-compilation target triple for the link driver
+  /// (cap build --platform): nonempty makes run_native inject
+  /// `--target=<triple>` into the link argv; empty links for the host.
+  /// The compile actions carry their own per-source target field.
+  std::string target = {};
+  /// bool — Run the per-action P1689R5 module scan (the default). False
+  /// disables it for compilers without -fdeps-format support (the cross
+  /// --platform clang-family path); the CLI only permits that for
+  /// module-free (.cppm-less) builds.
+  bool module_scan = true;
 };
 
 /// Reports the verified binary and exact ordered compile actions executed.
@@ -82,6 +92,10 @@ struct NativeArchiveRequest {
   /// std::optional<ModuleMap> — Disengaged preserves standalone behavior;
   /// engaged provides caller-approved external BMI bindings for workspace use.
   std::optional<ModuleMap> workspace_modules{};
+  /// bool — Run the per-action P1689R5 module scan (the default); false
+  /// disables it for compilers without -fdeps-format support (see
+  /// NativeBinaryRequest::module_scan).
+  bool module_scan = true;
 };
 
 /// Reports the verified archive, exact ordered compile actions, and local
@@ -908,6 +922,7 @@ auto run_native(
     const std::string &directory, const std::string &tool,
     const std::string &output, const std::vector<CompileRequest> &compiles,
     bool archive, const LinkInputs &link_inputs,
+    const std::string &target, bool module_scan,
     const std::optional<ModuleMap> &workspace_modules,
     const cap::core::IProcessRunner &runner,
     const cap::core::IFileSystem &filesystem,
@@ -978,7 +993,11 @@ auto run_native(
 
   reports.reserve(actions.size());
   for (const auto &action : actions) {
-    if (action.inputs.front().ends_with(".c")) {
+    // No-scan mode (compilers without -fdeps-format support — the cross
+    // --platform clang-family path): no P1689R5 report per action; the
+    // module ordering below degrades to the deterministic action order
+    // (module-free builds only — the CLI enforces that).
+    if (!module_scan || action.inputs.front().ends_with(".c")) {
       reports.emplace_back();
       continue;
     }
@@ -1020,7 +1039,8 @@ auto run_native(
                         output,
                         {},
                         link_inputs.ordered_archives,
-                        link_inputs.system_libraries};
+                        link_inputs.system_libraries,
+                        target};
     for (const auto &action : actions)
       request.objects.push_back(action.outputs.front());
     auto planned = plan_link(request);
@@ -1187,8 +1207,8 @@ cap::core::Result<NativeBinaryResult> run_native_binary(
     const cap::core::IAsyncProcessRunner *async_runner) {
   auto execution = run_native(
       r.directory, r.link_driver, r.executable, r.compiles, false,
-      r.link_inputs, r.workspace_modules, runner, filesystem, check_output,
-      schedule, cache_root, async_runner);
+      r.link_inputs, r.target, r.module_scan, r.workspace_modules, runner,
+      filesystem, check_output, schedule, cache_root, async_runner);
   if (!execution)
     return std::unexpected(execution.error());
   return NativeBinaryResult{r.executable,
@@ -1203,8 +1223,8 @@ cap::core::Result<NativeArchiveResult> run_native_archive(
     const cap::core::IAsyncProcessRunner *async_runner) {
   auto execution =
       run_native(r.directory, r.archiver, r.archive, r.compiles, true, {},
-                 r.workspace_modules, runner, filesystem, check_output,
-                 schedule, cache_root, async_runner);
+                 "", r.module_scan, r.workspace_modules, runner, filesystem,
+                 check_output, schedule, cache_root, async_runner);
   if (!execution)
     return std::unexpected(execution.error());
   return NativeArchiveResult{r.archive, std::move(execution->compile_actions),

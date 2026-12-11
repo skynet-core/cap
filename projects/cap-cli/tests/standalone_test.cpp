@@ -474,5 +474,46 @@ int main(int argc, char **argv) {
           "sources = [\"hello.cpp\"]\n");
     r = runcall(run_args({"--"}));
     assert(!r && r.error().message.find("library") != std::string::npos);
+
+    // --- cap run rejects cross platforms: the host cannot execute a
+    //     cross-built binary (cross targets are built with cap build) ---
+    r = runcall(run_args({"--platform", "windows"}));
+    assert(!r &&
+           r.error().message.find("cap run executes") != std::string::npos);
+    // linux is the host and stays allowed.
+    write(runpkg / "cap.toml", one_bin);
+    r = runcall(run_args({"--platform", "linux"}));
+    assert(r && r->exit_code == 0);
+  }
+
+  // --- --platform vocabulary is enforced at the build entry (before any
+  //     toolchain probe). Fresh valid package: the shared pkg fixture is
+  //     left in an intentional-failure state by the sections above. ---
+  {
+    fs::path vpkg = root / "vocab-pkg", vbuild = root / "vocab-build";
+    fs::create_directories(vpkg);
+    fs::create_directories(vbuild);
+    write(vpkg / "main.cpp", "int main() { return 0; }\n");
+    write(vpkg / "cap.toml", manifest());
+    std::vector<std::string> v{"--cc",
+                               argv[1],
+                               "--cxx",
+                               argv[2],
+                               "--ar",
+                               argv[3],
+                               "--manifest-path",
+                               (vpkg / "cap.toml").string(),
+                               "--build-root",
+                               vbuild.string(),
+                               "--platform",
+                               "plan9"};
+    std::vector<std::string_view> views(v.begin(), v.end());
+    auto r = cap::cli::run_standalone(views);
+    if (r || r.error().message.find("unknown --platform") ==
+                 std::string::npos) {
+      std::fprintf(stderr, "bad platform: %s\n",
+                   r ? "success" : r.error().message.c_str());
+      return 1;
+    }
   }
 }

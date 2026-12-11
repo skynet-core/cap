@@ -272,3 +272,36 @@ See [API.md](API.md). Every type there requires a public contract and verificati
 
 ## v1.4 normative additions
 Provide stable compiler/SDK identity for action fingerprints; feature probes are compile-and-run or compile-only as appropriate, not just flag acceptance.
+
+## Cross-compilation support (amendment 2026-12-11)
+
+`cap build --platform` (cap-cli) resolves cross toolchains through two new
+`cap.toolchain.host` exports:
+
+- `platform_cross_target(platform)`: name → `CrossPlatformTarget{name,
+  triple}` — windows→x86_64-w64-windows-gnu (the mingw-w64/gnu ABI; the
+  MSVC ABI needs Microsoft libraries and is not buildable from Linux),
+  freebsd→x86_64-unknown-freebsd, macos→x86_64-apple-darwin,
+  wasm→wasm32-wasip1; "linux" (the host) and unknown names map to nullopt.
+  x86_64 only in v1.
+- `probe_cross_toolchain(tools, runner, triple)`: validates the tool paths
+  exactly like the host probe, then classifies the C++ driver: a
+  `--version` reporting "clang" may be pointed at any triple — the result's
+  `inject_target` is the requested triple (cap injects `--target=<triple>`
+  into every compile/link action). Any other driver must be a dedicated
+  cross toolchain: both `-dumpmachine` outputs must agree and match the
+  platform family (windows matches both the "windows" and "mingw"
+  spellings; freebsd/apple-darwin/wasm32 likewise) and `inject_target` is
+  empty (GCC-family drivers reject the flag). A mismatch is
+  unsupported_capability. The archiver must emit a version, as in the host
+  probe.
+
+`resolve_system_libraries` accepts the cross triples via `supported_target`
+(host triples + the four platform triples + the mingw32/wasi spellings
+dedicated drivers report).
+
+`cap.toolchain.capabilities`: `require_build_capabilities(caps, cxx,
+needs_scan = true)` — `-fmodules` is always required; the P1689R5
+dependency scan is required only when `needs_scan` (builds with `.cppm`
+module sources). Module-free builds run on clang-family compilers (which
+lack `-fdeps-format`) in no-scan mode (cap-build/cap-cli enforce the rule).

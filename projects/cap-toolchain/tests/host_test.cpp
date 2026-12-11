@@ -101,6 +101,23 @@ int main(int argc, char **argv) {
     if (host.os != "unknown" && host.arch != "unknown")
       assert(cap::toolchain::default_toolchain_preference(host.os, host.arch)
                  .has_value());
+    // Cross-compilation platform vocabulary (cap build --platform):
+    // linux is the host (no cross target); unknown names map to nullopt.
+    assert(!cap::toolchain::platform_cross_target("linux").has_value());
+    assert(!cap::toolchain::platform_cross_target("plan9").has_value());
+    auto win_ct = cap::toolchain::platform_cross_target("windows");
+    assert(win_ct.has_value());
+    assert(win_ct->name == "windows" &&
+           win_ct->triple == "x86_64-w64-windows-gnu");
+    auto fbd_ct = cap::toolchain::platform_cross_target("freebsd");
+    assert(fbd_ct.has_value() && fbd_ct->name == "freebsd" &&
+           fbd_ct->triple == "x86_64-unknown-freebsd");
+    auto mac_ct = cap::toolchain::platform_cross_target("macos");
+    assert(mac_ct.has_value() && mac_ct->name == "macos" &&
+           mac_ct->triple == "x86_64-apple-darwin");
+    auto wasm_ct = cap::toolchain::platform_cross_target("wasm");
+    assert(wasm_ct.has_value() && wasm_ct->name == "wasm" &&
+           wasm_ct->triple == "wasm32-wasip1");
   }
 
   Runner runner;
@@ -174,6 +191,84 @@ int main(int argc, char **argv) {
       {std::string("/usr/bin/gcc\0bad", 17), "/usr/bin/g++", "/usr/bin/ar"},
       invalid));
   assert(invalid.calls.empty());
+
+  // --- probe_cross_toolchain: clang driver -> cap injects --target ---
+  {
+    Runner clang_runner;
+    // The clang path probes --version + the archiver only (no
+    // -dumpmachine: the requested triple becomes the build target).
+    clang_runner.replies = {success("clang version 23.1.7\n"),
+                            success("GNU ar\n")};
+    auto probed = cap::toolchain::probe_cross_toolchain(
+        tools, clang_runner, "x86_64-unknown-freebsd");
+    assert(probed);
+    assert(probed->host.host_triple == "x86_64-unknown-freebsd");
+    assert(probed->inject_target == "x86_64-unknown-freebsd");
+    assert(clang_runner.calls.size() == 2);
+  }
+
+  // --- dedicated cross toolchain (GCC family): reported triple matches ---
+  {
+    Runner mingw_runner;
+    mingw_runner.replies = {success("x86_64-w64-mingw32-g++ (rev)\n"),
+                            success("x86_64-w64-mingw32\n"),
+                            success("x86_64-w64-mingw32\n"),
+                            success("GNU ar\n")};
+    auto probed = cap::toolchain::probe_cross_toolchain(
+        tools, mingw_runner, "x86_64-w64-windows-gnu");
+    assert(probed);
+    assert(probed->host.host_triple == "x86_64-w64-mingw32");
+    assert(probed->inject_target.empty()); // the driver's own target IS it
+    assert(mingw_runner.calls.size() == 4);
+  }
+
+  // --- GCC family whose reported triple does not match -> rejected ---
+  {
+    Runner host_runner;
+    host_runner.replies = {success("g++ (Debian 16.2.0)\n"),
+                           success("x86_64-pc-linux-gnu\n"),
+                           success("x86_64-pc-linux-gnu\n"),
+                           success("GNU ar\n")};
+    auto probed = cap::toolchain::probe_cross_toolchain(
+        tools, host_runner, "x86_64-unknown-freebsd");
+    assert(!probed);
+    assert(probed.error().code ==
+           cap::core::ErrorCode::unsupported_capability);
+    assert(probed.error().message.find("does not target") !=
+           std::string::npos);
+  }
+
+  // --- mismatched cc/cxx cross targets -> rejected ---
+  {
+    Runner split_runner;
+    split_runner.replies = {success("gcc version\n"),
+                            success("x86_64-w64-mingw32\n"),
+                            success("i686-w64-mingw32\n"),
+                            success("GNU ar\n")};
+    assert(!cap::toolchain::probe_cross_toolchain(
+        tools, split_runner, "x86_64-w64-windows-gnu"));
+  }
+
+  // --- empty triple -> invalid_input, no process invoked ---
+  {
+    Runner empty_runner;
+    auto probed = cap::toolchain::probe_cross_toolchain(tools, empty_runner,
+                                                        "");
+    assert(!probed);
+    assert(probed.error().code == cap::core::ErrorCode::invalid_input);
+    assert(empty_runner.calls.empty());
+  }
+
+  // --- bad tool paths -> invalid_input before any probe ---
+  {
+    Runner bad_runner;
+    auto probed = cap::toolchain::probe_cross_toolchain(
+        {"gcc", "/usr/bin/g++", "/usr/bin/ar"}, bad_runner,
+        "wasm32-wasip1");
+    assert(!probed);
+    assert(probed.error().code == cap::core::ErrorCode::invalid_input);
+    assert(bad_runner.calls.empty());
+  }
 
   cap::core::LocalProcessRunner local;
   const cap::toolchain::HostTools local_tools{

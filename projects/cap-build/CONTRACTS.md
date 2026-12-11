@@ -508,3 +508,23 @@ slice) for the Fixture 7 observable "clean mid-operation cancellation
 - The scheduler admits no new actions once stop is requested; the
   affected target fails; callers never report success for a cancelled
   build.
+
+## Cross-compilation target + no-scan mode (amendment 2026-12-11)
+
+- `CompileRequest.target` / `LinkRequest.target` (std::string, empty =
+  host): a nonempty triple makes `plan_compile`/`plan_link` inject
+  `--target=<triple>` right after the tool (the cap build --platform path
+  for clang-driven toolchains). A NUL inside the target is an invalid
+  compile/link request. `ArchiveRequest` is unchanged (archivers are
+  target-agnostic).
+- `NativeBinaryRequest.module_scan` / `NativeArchiveRequest.module_scan`
+  (default true): false disables the per-action P1689R5 module scan
+  (compilers without `-fdeps-format` support — clang-family cross
+  toolchains). In no-scan mode no `.p1689.json` report is reserved or
+  executed and module ordering degrades to the deterministic action order
+  (map key order over object paths). The CLI permits no-scan mode only for
+  module-free builds; `.cppm` module sources and workspace BMI mapping
+  require the scan (a GCC 16-class compiler).
+- `plan_module_scan` tolerates the optional `--target=<triple>` slot right
+  after the tool (nonempty value) and keeps it in the scan projection, so
+  module scans compile for the build's target.

@@ -59,6 +59,37 @@ int main() {
   assert((link->inputs == std::vector<std::string>{
                               "/out/main.o", "/out/libone.a", "/out/libtwo.a",
                               "/sdk/libssl.so", "/sdk/libcrypto.so"}));
+
+  // --- cross compilation: --target injected right after the tool ---
+  {
+    auto cross = plan_compile({"/tools/clang",
+                               "/work",
+                               "/src/a.cpp",
+                               "/out/a.o",
+                               "c++26",
+                               {},
+                               true,
+                               "wasm32-wasip1"});
+    assert(cross && (cross->arguments == std::vector<std::string>{
+        "/tools/clang", "--target=wasm32-wasip1", "-std=c++26", "-fmodules",
+        "-MD", "-MF", "/out/a.o.gcc.d", "-c", "/src/a.cpp", "-o", "/out/a.o"}));
+    auto cross_link = plan_link({"/tools/clang",
+                                 "/work",
+                                 "/out/bin",
+                                 {"/out/a.o"},
+                                 {},
+                                 {},
+                                 "wasm32-wasip1"});
+    assert(cross_link && (cross_link->arguments == std::vector<std::string>{
+        "/tools/clang", "--target=wasm32-wasip1", "-o", "/out/bin",
+        "/out/a.o"}));
+    // A NUL inside the target is rejected (compile + link).
+    const std::string nul_target("/bad\0tgt", 8);
+    assert(!plan_compile({"/tools/clang", "/work", "/src/a.cpp", "/out/a.o",
+                          "c++26", {}, true, nul_target}));
+    assert(!plan_link({"/tools/clang", "/work", "/out/bin", {"/out/a.o"}, {},
+                       {}, nul_target}));
+  }
   assert(!plan_compile(
       {"/tools/gcc", "relative", "/src/a.c", "/out/a.o", "c17", {}}));
   assert(!plan_compile(

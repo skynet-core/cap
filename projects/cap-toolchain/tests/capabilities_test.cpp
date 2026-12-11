@@ -69,6 +69,19 @@ int main(int argc, char **argv) {
     assert(r.error().message.find("GCC 16-class") != std::string::npos);
   }
   {
+    // needs_scan=false (module-free builds — the cross --platform
+    // clang-family path): -fmodules alone suffices; the scan format is
+    // not required (and not reported as missing).
+    auto ok =
+        cap::toolchain::require_build_capabilities({true, false}, "x", false);
+    assert(ok.has_value());
+    auto r =
+        cap::toolchain::require_build_capabilities({false, false}, "c", false);
+    assert(!r.has_value());
+    assert(r.error().message.find("-fmodules") != std::string::npos);
+    assert(r.error().message.find("-fdeps-format") == std::string::npos);
+  }
+  {
     auto r = cap::toolchain::require_build_capabilities({false, true}, "c");
     assert(!r.has_value());
     assert(r.error().message.find("-fmodules") != std::string::npos);

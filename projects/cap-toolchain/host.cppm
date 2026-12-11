@@ -52,6 +52,63 @@ cap::core::Result<HostToolchain>
 probe_host_toolchain(const HostTools &tools,
                      const cap::core::IProcessRunner &runner);
 
+/// A cap build `--platform` cross-compilation target: the platform name and
+/// the canonical triple cap validates/injects for it (x86_64 hosts only in
+/// v1; the Windows triple is the mingw-w64/gnu ABI — the MSVC ABI needs
+/// Microsoft libraries and is not buildable from Linux).
+struct CrossPlatformTarget {
+  /// Platform name as spelled on the command line.
+  std::string name;
+  /// Canonical target triple for the platform.
+  std::string triple;
+};
+
+/// Map a cap build `--platform` name to its cross-compilation target.
+/// "linux" (the host — no cross target) and unknown names map to nullopt;
+/// callers validate the name vocabulary before mapping.
+/// @param[in] platform std::string_view — The --platform name.
+/// @return std::optional<CrossPlatformTarget> — The target or nullopt.
+/// @throws std::bad_alloc If the optional cannot allocate.
+std::optional<CrossPlatformTarget>
+platform_cross_target(std::string_view platform);
+
+/// Result of probing explicit tools for cross compilation.
+struct CrossToolchainProbe {
+  /// Validated tools plus the triple the build targets: the
+  /// driver-reported triple for a dedicated cross toolchain, the requested
+  /// triple when cap injects --target into a clang-based toolchain.
+  HostToolchain host;
+  /// The triple cap injects as `--target=<triple>` into compile/link
+  /// actions; empty for a dedicated cross toolchain, whose default target
+  /// already IS the platform (GCC-family drivers reject the flag).
+  std::string inject_target;
+};
+
+/// Probe explicit tools for cross compilation against one platform triple.
+/// A clang-based C++ driver (its --version says "clang") may target any
+/// triple: cap injects `--target=<triple>` and the requested triple becomes
+/// the build target. Any other driver must be a dedicated cross toolchain:
+/// both compilers' -dumpmachine must agree and match the platform's triple
+/// family (windows/freebsd/apple-darwin/wasm32), with no flag injected.
+/// Tool paths and the archiver are validated exactly as probe_host_toolchain
+/// validates them; all paths are checked before any process invocation.
+/// @param[in] tools const HostTools& — Trusted absolute, NUL-free executable
+///            paths, copied into the result on success.
+/// @param[in] runner const cap::core::IProcessRunner& — Borrowed adapter,
+///            which must outlive the call; it is not retained.
+/// @param[in] triple const std::string& — Nonempty NUL-free platform triple
+///            (cap.toolchain.host's platform_cross_target vocabulary).
+/// @return cap::core::Result<CrossToolchainProbe> — The probe or a
+///         structured diagnostic.
+/// @throws std::bad_alloc — If owned strings or diagnostics cannot allocate.
+/// @throws std::length_error — If an owned string exceeds its maximum size.
+/// @throws Any exception from IProcessRunner::run — If the injected adapter
+///         throws; adapter exceptions are not caught.
+cap::core::Result<CrossToolchainProbe>
+probe_cross_toolchain(const HostTools &tools,
+                      const cap::core::IProcessRunner &runner,
+                      const std::string &triple);
+
 /// Resolve ordered logical SDK library names using the selected C++ driver.
 /// @param[in] host const HostToolchain& — Host with selected trusted C++
 ///            driver and supported triple; neither is re-probed here.
@@ -190,6 +247,94 @@ bool supported(std::string_view triple) {
   return triple == "x86_64-linux-gnu" || triple == "x86_64-pc-linux-gnu";
 }
 
+/// Check whether a triple is a supported host target OR one of cap's
+/// cross-compilation targets (the resolve_system_libraries gate): the
+/// platform triples cap.toolchain.host's platform_cross_target injects,
+/// plus the dedicated cross drivers' own spellings (the mingw-w64 GCC
+/// drivers report x86_64-w64-mingw32; older wasi SDKs target wasm32-wasi).
+/// @param[in] triple std::string_view — Target triple to compare.
+/// @return bool — True for a supported host or cross target.
+/// @note Does not throw.
+bool supported_target(std::string_view triple) {
+  return supported(triple) || triple == "x86_64-w64-windows-gnu" ||
+         triple == "x86_64-w64-mingw32" ||
+         triple == "x86_64-unknown-freebsd" ||
+         triple == "x86_64-apple-darwin" || triple == "wasm32-wasip1" ||
+         triple == "wasm32-wasi";
+}
+
+/// Check whether a driver-reported triple belongs to the platform of the
+/// requested cross target. Driver spellings vary (mingw32 vs windows-gnu,
+/// wasi vs wasip1), so the match is per platform family, not exact.
+/// @param[in] reported std::string_view — The driver's -dumpmachine output.
+/// @param[in] triple std::string_view — The requested cap cross target.
+/// @return bool — True when both describe the same platform family.
+/// @note Does not throw.
+bool triple_matches_platform(std::string_view reported,
+                             std::string_view triple) {
+  if (triple.starts_with("wasm32"))
+    return reported.starts_with("wasm32");
+  if (triple.find("windows") != std::string_view::npos)
+    // Both Windows ABI spellings count: the clang/msvc "windows" family
+    // and the mingw-w64 GCC drivers' "mingw32" spelling.
+    return reported.find("windows") != std::string_view::npos ||
+           reported.find("mingw") != std::string_view::npos;
+  if (triple.find("freebsd") != std::string_view::npos)
+    return reported.find("freebsd") != std::string_view::npos;
+  if (triple.find("apple-darwin") != std::string_view::npos)
+    return reported.find("apple-darwin") != std::string_view::npos;
+  return false;
+}
+
+/// Lexical validation of the three tool paths (no process invocation).
+/// @param[in] tools const HostTools& — Paths to validate.
+/// @return std::optional<cap::core::Diagnostic> — The first violation, or
+///         nullopt when all three paths are absolute and NUL-free.
+/// @note Does not throw.
+std::optional<cap::core::Diagnostic>
+tools_paths_diagnostic(const HostTools &tools) {
+  for (const auto &[path, label] :
+       {std::pair{&tools.c_compiler, "C compiler"},
+        std::pair{&tools.cpp_compiler, "C++ compiler"},
+        std::pair{&tools.archiver, "archiver"}}) {
+    if (path->empty() || path->front() != '/' ||
+        path->find('\0') != std::string::npos)
+      return diagnostic(
+          ErrorCode::invalid_input,
+          std::string(label) + " executable must be an absolute path");
+  }
+  return std::nullopt;
+}
+
+/// Query one compiler's single-line -dumpmachine output WITHOUT the host
+/// triple gate (the cross probe validates the reported triple itself).
+/// @param[in] runner const cap::core::IProcessRunner& — Borrowed process
+/// adapter.
+/// @param[in] compiler const std::string& — Explicit compiler executable.
+/// @param[in] label const char* — Static diagnostic label.
+/// @return cap::core::Result<std::string> — The reported triple or a
+///         diagnostic.
+/// @throws std::bad_alloc — If output or diagnostic strings cannot allocate.
+/// @throws std::length_error — If output or diagnostic strings exceed maximum
+/// size.
+/// @throws Any exception from IProcessRunner::run — If the adapter throws.
+cap::core::Result<std::string> target_raw(const cap::core::IProcessRunner &runner,
+                                          const std::string &compiler,
+                                          const char *label) {
+  auto result = run(runner, compiler, {"-dumpmachine"}, label);
+  if (!result)
+    return std::unexpected(result.error());
+  const auto &output = result->stdout_text;
+  if (output.size() < 2 || output.back() != '\n' ||
+      output.find('\n') != output.size() - 1 ||
+      output.find('\r') != std::string::npos)
+    return std::unexpected(
+        diagnostic(ErrorCode::unsupported_capability,
+                   std::string(label) + " " + compiler +
+                       " returned non-single-line target output"));
+  return output.substr(0, output.size() - 1);
+}
+
 /// Query and validate one compiler's single-line target output.
 /// @param[in] runner const cap::core::IProcessRunner& — Borrowed process
 /// adapter.
@@ -203,23 +348,14 @@ bool supported(std::string_view triple) {
 cap::core::Result<std::string> target(const cap::core::IProcessRunner &runner,
                                       const std::string &compiler,
                                       const char *label) {
-  auto result = run(runner, compiler, {"-dumpmachine"}, label);
-  if (!result)
-    return std::unexpected(result.error());
-  const auto &output = result->stdout_text;
-  if (output.size() < 2 || output.back() != '\n' ||
-      output.find('\n') != output.size() - 1 ||
-      output.find('\r') != std::string::npos)
-    return std::unexpected(
-        diagnostic(ErrorCode::unsupported_capability,
-                   std::string(label) + " " + compiler +
-                       " returned non-single-line target output"));
-  std::string value = output.substr(0, output.size() - 1);
-  if (!supported(value))
+  auto value = target_raw(runner, compiler, label);
+  if (!value)
+    return std::unexpected(value.error());
+  if (!supported(*value))
     return std::unexpected(diagnostic(ErrorCode::unsupported_capability,
                                       std::string(label) + " " + compiler +
                                           " reports unsupported host target " +
-                                          value));
+                                          *value));
   return value;
 }
 } // namespace
@@ -227,16 +363,8 @@ cap::core::Result<std::string> target(const cap::core::IProcessRunner &runner,
 cap::core::Result<HostToolchain>
 probe_host_toolchain(const HostTools &tools,
                      const cap::core::IProcessRunner &runner) {
-  for (const auto &[path, label] :
-       {std::pair{&tools.c_compiler, "C compiler"},
-        std::pair{&tools.cpp_compiler, "C++ compiler"},
-        std::pair{&tools.archiver, "archiver"}}) {
-    if (path->empty() || path->front() != '/' ||
-        path->find('\0') != std::string::npos)
-      return std::unexpected(diagnostic(
-          ErrorCode::invalid_input,
-          std::string(label) + " executable must be an absolute path"));
-  }
+  if (auto paths = tools_paths_diagnostic(tools))
+    return std::unexpected(*paths);
   auto c = target(runner, tools.c_compiler, "C compiler target probe");
   if (!c)
     return std::unexpected(c.error());
@@ -258,6 +386,63 @@ probe_host_toolchain(const HostTools &tools,
   return HostToolchain{tools, *c};
 }
 
+cap::core::Result<CrossToolchainProbe>
+probe_cross_toolchain(const HostTools &tools,
+                      const cap::core::IProcessRunner &runner,
+                      const std::string &triple) {
+  if (auto paths = tools_paths_diagnostic(tools))
+    return std::unexpected(*paths);
+  if (triple.empty() || triple.find('\0') != std::string::npos)
+    return std::unexpected(diagnostic(
+        ErrorCode::invalid_input,
+        "cross target triple must be nonempty and NUL-free"));
+  // A clang-based C++ driver can be pointed at ANY triple: cap injects
+  // --target=<triple> and the requested triple becomes the build target.
+  // Any other driver must be a dedicated cross toolchain whose reported
+  // triple matches the platform family (GCC-family drivers reject the
+  // flag, so nothing is injected for them).
+  auto version = run(runner, tools.cpp_compiler, {"--version"},
+                     "cross compiler version probe");
+  if (!version)
+    return std::unexpected(version.error());
+  const std::string version_text = version->stdout_text + version->stderr_text;
+  CrossToolchainProbe out;
+  if (version_text.find("clang") != std::string::npos) {
+    out.host = HostToolchain{tools, triple};
+    out.inject_target = triple;
+  } else {
+    auto c = target_raw(runner, tools.c_compiler, "C compiler target probe");
+    if (!c)
+      return std::unexpected(c.error());
+    auto cpp = target_raw(runner, tools.cpp_compiler,
+                          "C++ compiler target probe");
+    if (!cpp)
+      return std::unexpected(cpp.error());
+    if (*c != *cpp)
+      return std::unexpected(diagnostic(
+          ErrorCode::unsupported_capability,
+          "C and C++ compiler cross targets differ: " + *c + " vs " + *cpp));
+    if (!triple_matches_platform(*c, triple))
+      return std::unexpected(diagnostic(
+          ErrorCode::unsupported_capability,
+          "the toolchain does not target " + triple +
+              ": the compiler reports " + *c +
+              "; --platform needs a dedicated cross toolchain for the "
+              "platform or a clang-based toolchain (cap injects --target)"));
+    out.host = HostToolchain{tools, *c};
+    out.inject_target = "";
+  }
+  auto ar =
+      run(runner, tools.archiver, {"--version"}, "archiver version check");
+  if (!ar)
+    return std::unexpected(ar.error());
+  if (ar->stdout_text.empty() && ar->stderr_text.empty())
+    return std::unexpected(diagnostic(ErrorCode::unsupported_capability,
+                                      "archiver " + tools.archiver +
+                                          " returned no version output"));
+  return out;
+}
+
 cap::core::Result<std::vector<std::string>>
 resolve_system_libraries(const HostToolchain &host,
                          const std::vector<std::string> &names,
@@ -267,7 +452,7 @@ resolve_system_libraries(const HostToolchain &host,
       driver.find('\0') != std::string::npos)
     return std::unexpected(diagnostic(ErrorCode::invalid_input,
                                       "C++ compiler must be an absolute path"));
-  if (!supported(host.host_triple))
+  if (!supported_target(host.host_triple))
     return std::unexpected(
         diagnostic(ErrorCode::unsupported_capability,
                    "unsupported host target " + host.host_triple));
@@ -355,6 +540,21 @@ default_toolchain_preference(std::string_view os, std::string_view arch) {
   if (os == "windows")
     return ToolchainPreference{"msvc",
                                std::string(arch) + "-pc-windows-msvc"};
+  return std::nullopt;
+}
+
+std::optional<CrossPlatformTarget>
+platform_cross_target(std::string_view platform) {
+  if (platform == "linux")
+    return std::nullopt; // the host — no cross target
+  if (platform == "windows")
+    return CrossPlatformTarget{"windows", "x86_64-w64-windows-gnu"};
+  if (platform == "freebsd")
+    return CrossPlatformTarget{"freebsd", "x86_64-unknown-freebsd"};
+  if (platform == "macos")
+    return CrossPlatformTarget{"macos", "x86_64-apple-darwin"};
+  if (platform == "wasm")
+    return CrossPlatformTarget{"wasm", "wasm32-wasip1"};
   return std::nullopt;
 }
 } // namespace cap::toolchain
