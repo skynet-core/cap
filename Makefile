@@ -92,9 +92,9 @@ reflection-probe: prerequisites
 	@'$(BOOTSTRAP_ROOT)/probes/reflection-probe'
 	@printf 'reflection-probe: pinned compiler supports C++26 reflection (^^T syntax, -freflection)\n'
 
-.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host toolchain-m0-driver core-test sanitize sanitize-toolchain core-coverage coverage-corpus coverage-toolchain test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler bench-toolchain profile-core profile-parser profile-toolchain
+.PHONY: help prerequisites bootstrap-probes reflection-probe boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host toolchain-m0-driver toolchain-m0-bundle toolchain-gcc-bundle toolchain-llvm-bundle core-test sanitize sanitize-toolchain core-coverage coverage-corpus coverage-toolchain test check coverage bench profile install clean boost-clean test-modules test-core test-bootstrap test-manifest test-workspace test-toolchain test-lock test-lock-project test-resolver test-sources test-coordinator test-cache-local test-cache-action test-pipeline test-fixture1 test-cap-test test-build test-depfile test-plan test-scheduler test-cli test-compdb test-stress test-stress-tsan bench-core bench-parser bench-scheduler bench-toolchain profile-core profile-parser profile-toolchain
 help:
-	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host core-test sanitize sanitize-toolchain core-coverage coverage-toolchain test-modules test-toolchain test check coverage bench bench-core bench-parser bench-scheduler bench-toolchain profile profile-core profile-parser profile-toolchain install clean'
+	@printf '%s\n' 'Targets: prerequisites bootstrap-probes boost-fetch boost-bootstrap boost-build boost bootstrap bootstrap-dev cap self-host toolchain-m0-bundle toolchain-gcc-bundle toolchain-llvm-bundle core-test sanitize sanitize-toolchain core-coverage coverage-toolchain test-modules test-toolchain test check coverage bench bench-core bench-parser bench-scheduler bench-toolchain profile profile-core profile-parser profile-toolchain install clean'
 prerequisites:
 	@command -v $(GIT) >/dev/null || { echo 'ERROR: git is required' >&2; exit 1; }
 	@command -v $(CXX) >/dev/null || { echo 'ERROR: C++ compiler is required' >&2; exit 1; }
@@ -646,6 +646,24 @@ toolchain-m0-driver: test-modules
 	@mkdir -p '$(BOOTSTRAP_ROOT)/bin'
 	@cd '$(TEST_MODULES_DIR)' && $(CXX) -std=c++26 -O2 -Wall -Wextra -Werror -fmodules -static-libstdc++ -static-libgcc -isystem '$(BOOST_INC)' '$(CURDIR)/tools/toolchain/m0-driver.cpp' $(CAP_TEST_OBJECTS) '$(BOOST_JSON_LIB)' -o '$(BOOTSTRAP_ROOT)/bin/m0-driver'
 	@printf 'm0-driver: %s/bin/m0-driver\n' '$(BOOTSTRAP_ROOT)'
+
+# --- Toolchain bundle pipeline (tools/toolchain; humans: docs/TOOLCHAIN-BUILDS.md) ---
+# Dev signing keypair + anchor (generated on first use — DEV ONLY per
+# ADR-0028; production keys move to CI secrets before the first public
+# release). The archive dirs are what `cap toolchain install`, the M0 driver
+# and the toolchain-server upload consume.
+TOOLCHAIN_KEYS := $(BOOTSTRAP_ROOT)/toolchain-keys
+TOOLCHAIN_JOBS ?= $(shell nproc)
+
+toolchain-m0-bundle: ## synthetic bundle — proves the pack+sign pipeline end to end (seconds, no source build)
+	sh '$(CURDIR)/tools/toolchain/make-m0-bundle.sh' --keys $(TOOLCHAIN_KEYS) --out '$(BOOTSTRAP_ROOT)/toolchain-archive-m0'
+	@printf 'toolchain-m0-bundle: %s/toolchain-archive-m0\n' '$(BOOTSTRAP_ROOT)'
+
+toolchain-gcc-bundle: ## REAL Linux GCC bundle: upstream source build in a debian:13 container (HOURS; qualified 2026-12-09)
+	sh '$(CURDIR)/tools/toolchain/build-gcc-bundle.sh' --keys $(TOOLCHAIN_KEYS) --out '$(BOOTSTRAP_ROOT)/toolchain-archive-gcc' --jobs $(TOOLCHAIN_JOBS)
+
+toolchain-llvm-bundle: ## REAL Linux LLVM/Clang bundle: upstream source build in a debian:13 container (HOURS; first run = qualification)
+	sh '$(CURDIR)/tools/toolchain/build-llvm-bundle.sh' --keys $(TOOLCHAIN_KEYS) --out '$(BOOTSTRAP_ROOT)/toolchain-archive-llvm' --jobs $(TOOLCHAIN_JOBS)
 
 test-build: test-modules
 	@set -eu; \
