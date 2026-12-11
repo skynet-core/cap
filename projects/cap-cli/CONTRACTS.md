@@ -414,3 +414,19 @@ Per-platform toolchains: the `CAP_TOOLCHAIN_<PLATFORM>_CC` / `_CXX` / `_AR`
 environment trio overrides the base (flags/config/pin) toolchain for that
 platform — any member set requires all three (absolute paths). `cap run
 --platform` still rejects every value that is not exactly `linux`.
+
+## Test sanitizers (amendment 2026-12-11)
+
+`cap test --sanitizer NAME[,NAME...]` — vocabulary {address, undefined,
+thread, memory, leak}; comma-separated list, deduplicated in order, an
+unknown or empty name is invalid_input at parse time. Each selected
+sanitizer is enabled AND linked on every test build (the
+cap.test::run_tests `sanitizers` parameter; `undefined` also gets
+-fno-sanitize-recover so a UB report fails the test). Report lines carry
+a `[sanitizers: ...]` annotation when any are selected. FAIL detail
+rendering: when the first output line is a '=' separator run (the
+asan/lsan/tsan report header), the detail is the following line instead
+(e.g. `==pid==ERROR: AddressSanitizer: ...`) — non-sanitizer failures
+are unchanged. A toolchain without the sanitizer runtimes (the M0 store
+bundle ships none; system GCC/Clang do) fails the affected targets'
+builds with the compiler diagnostic.

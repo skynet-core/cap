@@ -81,10 +81,11 @@ struct TestResult {
 /// Discovers, builds and runs every test (CONTRACTS.md frozen G4
 /// slice). Each test is one self-contained translation unit: a single
 /// driver invocation `{cxx, -std=<member language.cpp or c++26>,
-/// <source>, -o, <build_dir>/cap-test/<member>-<name>}`; each binary
-/// runs with a fixed 60-second bound through the injected runner (exit
-/// zero = passed). A build failure marks that target failed and does
-/// not stop the others; results follow discovery order.
+/// [-fsanitize=<name>...], <source>, -o,
+/// <build_dir>/cap-test/<member>-<name>}`; each binary runs with a fixed
+/// 60-second bound through the injected runner (exit zero = passed). A
+/// build failure marks that target failed and does not stop the others;
+/// results follow discovery order.
 /// @param[in] workspace const cap::workspace::Workspace& — Loaded
 ///        workspace; borrowed for the call.
 /// @param[in] cxx const std::string& — Absolute trusted C++ driver.
@@ -94,6 +95,12 @@ struct TestResult {
 ///        adapter; borrowed for the call.
 /// @param[in] runner const cap::core::IProcessRunner& — Injected process
 ///        adapter; borrowed for the call.
+/// @param[in] sanitizers const std::vector<std::string>& — Sanitizer
+///        names (the CLI vocabulary: address, undefined, thread, memory,
+///        leak); each becomes a `-fsanitize=<name>` flag on every test
+///        build (enable + link in the one driver invocation). Empty =
+///        unsanitized. A toolchain without the sanitizer runtime fails
+///        that target's build (the compiler's diagnostic surfaces).
 /// @return Result<std::vector<TestResult>> — One result per discovered
 ///         test, or the discovery/driver diagnostic (a per-target build
 ///         or run failure is a result, not an error).
@@ -101,7 +108,8 @@ struct TestResult {
 Result<std::vector<TestResult>> run_tests(
     const cap::workspace::Workspace &workspace, const std::string &cxx,
     const std::string &build_dir, const cap::core::IFileSystem &filesystem,
-    const cap::core::IProcessRunner &runner);
+    const cap::core::IProcessRunner &runner,
+    const std::vector<std::string> &sanitizers = {});
 
 } // namespace cap::test
 
@@ -250,7 +258,8 @@ Result<std::vector<DiscoveredTest>> discover_tests(
 Result<std::vector<TestResult>> run_tests(
     const cap::workspace::Workspace &workspace, const std::string &cxx,
     const std::string &build_dir, const cap::core::IFileSystem &filesystem,
-    const cap::core::IProcessRunner &runner) {
+    const cap::core::IProcessRunner &runner,
+    const std::vector<std::string> &sanitizers) {
   auto tests = discover_tests(workspace, filesystem);
   if (!tests)
     return std::unexpected<
@@ -283,10 +292,19 @@ Result<std::vector<TestResult>> run_tests(
           member.manifest.language.cpp)
         standard = *member.manifest.language.cpp;
 
-    // Build: one self-contained driver invocation.
+    // Build: one self-contained driver invocation. Sanitizers (the
+    // CLI-validated vocabulary) are enabled AND linked here; UBSan
+    // recovers by default, so `undefined` also gets
+    // -fno-sanitize-recover — a UB report must fail the test.
     cap::core::ProcessSpec build_spec;
-    build_spec.argv = {cxx, "-std=" + standard, test.path, "-o",
-                       result.binary};
+    build_spec.argv = {cxx, "-std=" + standard};
+    for (const auto &sanitizer : sanitizers)
+      build_spec.argv.push_back("-fsanitize=" + sanitizer);
+    if (std::ranges::find(sanitizers, std::string_view("undefined")) !=
+        sanitizers.end())
+      build_spec.argv.push_back("-fno-sanitize-recover");
+    build_spec.argv.insert(build_spec.argv.end(),
+                           {test.path, "-o", result.binary});
     build_spec.cwd = cap_test_dir;
     build_spec.env_allowlist = {"PATH", "HOME"};
     build_spec.timeout = std::chrono::minutes(2);

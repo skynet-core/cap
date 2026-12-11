@@ -65,3 +65,16 @@ change: test targets are discovered by convention, not declared.
 - Dependencies: cap.test -> cap.core.{diagnostic, filesystem,
   process, stop_token}, cap.workspace, cap.manifest (member metadata);
   the CLI -> cap.test.
+
+## Sanitizers (amendment 2026-12-11)
+
+`run_tests` takes an optional `sanitizers` list (default empty): each
+name adds `-fsanitize=<name>` to every test's single build+link driver
+invocation (the GCC/LLVM vocabulary: address, undefined, thread, memory,
+leak). `undefined` additionally adds `-fno-sanitize-recover`, so a UBSan
+report fails the test instead of recovering. Sanitized binaries run under
+the runner's usual 60-second bound and {PATH, HOME} environment. A
+toolchain without the sanitizer runtime fails that target's build (the
+compiler diagnostic surfaces as the target failure); incompatible
+combinations (e.g. address+thread) surface the same way. Name validation
+belongs to the CLI (`cap test --sanitizer`).

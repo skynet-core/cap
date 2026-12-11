@@ -199,6 +199,65 @@ int main(int argc, char **argv) {
       unsetenv("CAP_TOOLCHAIN_STORE");
   }
 
+  // === --sanitizer: list parsing, enable+link, detection ===
+  {
+    // --- parse validation (before any workspace load) ---
+    r = call({"--sanitizer", "bogus"});
+    assert(!r && r.error().message.find("unknown --sanitizer") !=
+                      std::string::npos);
+    r = call({"--sanitizer", "address,"});
+    assert(!r &&
+           r.error().message.find("empty --sanitizer name") !=
+               std::string::npos);
+    r = call({"--sanitizer", "address", "--sanitizer", "undefined"});
+    assert(!r && r.error().message.find("repeated flag") != std::string::npos);
+    r = call({"--sanitizer"});
+    assert(!r &&
+           r.error().message.find("missing or invalid value") !=
+               std::string::npos);
+
+    // --- sanitizers enabled + linked: a clean suite passes with the
+    //     annotation on every report line ---
+    r = call({"--cxx", cxx, "--sanitizer", "address", "--manifest-path",
+              pass_ws.string()});
+    assert(r && r->all_passed);
+    assert(!r->lines.empty() &&
+           r->lines[0].find("[sanitizers: address]") != std::string::npos);
+
+    // --- asan detects a heap overflow an unsanitized run would miss ---
+    const fs::path san_ws = root / "sanitizer";
+    write_file(san_ws / "cap.toml", workspace_manifest());
+    write_file(san_ws / "app" / "cap.toml", app_manifest());
+    write_file(san_ws / "app" / "overflow_test.cpp",
+               "int main() {\n"
+               "  int *p = new int[4];\n"
+               "  p[4] = 1;\n"
+               "  delete[] p;\n"
+               "  return 0;\n"
+               "}\n");
+    r = call({"--cxx", cxx, "--sanitizer", "address", "--manifest-path",
+              san_ws.string()});
+    assert(r && !r->all_passed);
+    bool saw_asan = false;
+    for (const auto &line : r->lines)
+      if (line.find("AddressSanitizer") != std::string::npos)
+        saw_asan = true;
+    assert(saw_asan);
+
+    // --- undefined: -fno-sanitize-recover makes a signed-overflow UB
+    //     report fail the test (46341*46341 > INT_MAX) ---
+    write_file(san_ws / "app" / "overflow_test.cpp",
+               "int main() {\n"
+               "  volatile int n = 46341;\n"
+               "  int r = n * n;\n"
+               "  (void)r;\n"
+               "  return 0;\n"
+               "}\n");
+    r = call({"--cxx", cxx, "--sanitizer", "undefined", "--manifest-path",
+              san_ws.string()});
+    assert(r && !r->all_passed);
+  }
+
   fs::remove_all(root);
   std::printf("cap-cli: test command checks passed\n");
   return 0;
