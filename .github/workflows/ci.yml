@@ -13,7 +13,10 @@ permissions:
 jobs:
   linux:
     name: Linux build and test
-    runs-on: ubuntu-24.04
+    # Local self-hosted runner (the github-runner project's nested-podman
+    # runner registered for this repository); the job container provides the
+    # pinned gcc:16.2.0 build environment.
+    runs-on: [self-hosted, podman]
     timeout-minutes: 45
     container: docker.io/library/gcc:16.2.0@sha256:9af0ba1a5281cac2a79aa718b6d21af8670322cf4378198ee306efd5acc1955f
     defaults:
