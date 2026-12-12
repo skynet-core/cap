@@ -63,10 +63,18 @@ jobs:
           persist-credentials: false
       - name: Core tests
         run: |
-          # Root bypasses both permission-denial and fork-limit tests.
+          # Root bypasses both permission-denial and fork-limit tests, so
+          # drop to an unprivileged uid. Prefer nobody (65534); on the
+          # nested-rootless local runner that uid is not mappable into the
+          # job container (the runner's subuid range caps below it), so fall
+          # back to a uid inside that range (10000 = its start).
           core_build=$(mktemp -d /tmp/cap-core.XXXXXXXX)
-          chown 65534:65534 "$core_build"
-          TMPDIR="$core_build" setpriv --reuid=65534 --regid=65534 \
+          run_uid=65534
+          chown "$run_uid:$run_uid" "$core_build" 2>/dev/null || {
+            run_uid=10000
+            chown "$run_uid:$run_uid" "$core_build"
+          }
+          TMPDIR="$core_build" setpriv --reuid="$run_uid" --regid="$run_uid" \
              --clear-groups --no-new-privs \
             make CC="$CAP_CC" CXX="$CAP_CXX" BOOTSTRAP_ROOT="$core_build" core-test
       - name: Use the host runner's cache compression format
