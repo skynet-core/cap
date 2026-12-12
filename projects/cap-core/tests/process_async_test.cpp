@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -48,6 +49,27 @@ cap::core::ProcessSpec make_spec(std::vector<std::string> args) {
   cap::core::ProcessSpec spec;
   spec.argv = std::move(args);
   return spec;
+}
+
+/// True when the process still exists but is a zombie: it already received
+/// the group signal (SIGKILL cannot be caught or ignored) but init has not
+/// reaped it yet. A container's pid 1 may not reap promptly; a zombie has
+/// died, which is what the descendant-dies check verifies (a still-running
+/// descendant — the group-kill bug this test guards — is neither a zombie
+/// nor gone and keeps failing).
+/// @param[in] pid pid_t — Process to inspect.
+/// @return bool — True for a zombie; false when running, gone or unreadable.
+bool is_zombie(pid_t pid) {
+  std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+  if (!stat)
+    return false;
+  std::string line;
+  std::getline(stat, line);
+  // State is the field after the last ')' (comm may contain spaces/parens).
+  const auto close = line.rfind(')');
+  if (close == std::string::npos || close + 2 >= line.size())
+    return false;
+  return line[close + 2] == 'Z';
 }
 
 } // namespace
@@ -118,6 +140,12 @@ int main() {
         std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < deadline) {
       if (::kill(static_cast<pid_t>(descendant), 0) < 0 && errno == ESRCH) {
+        gone = true;
+        break;
+      }
+      // Killed by the group signal but not yet reaped (a container's pid 1
+      // may not reap): a zombie has died, which is what this verifies.
+      if (is_zombie(static_cast<pid_t>(descendant))) {
         gone = true;
         break;
       }
