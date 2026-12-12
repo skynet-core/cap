@@ -80,8 +80,12 @@ jobs:
       - name: Use the host runner's cache compression format
         run: |
           if ! command -v zstd >/dev/null; then
-            apt-get -qq update
-            apt-get -yqq --no-install-recommends install zstd
+            # The nested-rootless job container cannot map apt's sandbox
+            # drop (gid 65534/nogroup lies outside the runner's subgid
+            # range), so run the methods as root; the container's userns
+            # already isolates them. No-op on runners that ship zstd.
+            apt-get -qq -o APT::Sandbox::User=root update
+            apt-get -yqq -o APT::Sandbox::User=root --no-install-recommends install zstd
           fi
       - name: Restore verified Boost install
         id: boost-cache
